@@ -1,0 +1,16 @@
+# Build outputs & generated binaries (CI produces clean versioned MO2 zips)
+build/
+dist/
+out/
+plugin/.xmake/
+plugin/build/
+plugin/extern/
+*.zip
+*.dll
+*.pdb
+*.esp
+*.nif
+*.dds
+__pycache__/
+*.pyc
+.DS_Store

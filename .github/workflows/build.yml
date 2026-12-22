@@ -1,0 +1,125 @@
+name: Build & Package Skyrim VR Heat Vision
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-mo2-package:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content -Path VERSION -Raw).Trim()
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $v = $env:GITHUB_REF_NAME.TrimStart('v')
+          }
+          $zipName = "SkyrimVR-HeatVision-v$v.zip"
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+          echo "zip_name=$zipName" >> $env:GITHUB_OUTPUT
+          Write-Host "Building version: $v -> $zipName"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Generate ESL plugin and DDS beam texture
+        shell: pwsh
+        run: |
+          python tools/generate_esp.py -o staging/SkyrimVRHeatVision.esp
+          python tools/generate_dds.py -o staging/Textures/Magic/HeatVisionVR/HeatVisionBeam.dds
+
+      - name: Build and run nifgen (ousnius/nifly)
+        shell: pwsh
+        run: |
+          cmake -S tools/nifgen -B build/nifgen -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/nifgen --config Release --parallel
+          .\build\nifgen\Release\nifgen.exe staging/Meshes/Magic/HeatVisionVR/HeatVisionBeam.nif
+
+      - name: Checkout CommonLibSSE-NG
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch ng https://github.com/alandtse/CommonLibSSE-NG.git plugin/extern/CommonLibSSE-NG
+
+      - name: Setup XMake
+        uses: xmake-io/github-action-setup-xmake@v1
+
+      - name: Build HeatVisionVR.dll (SE/AE/VR)
+        working-directory: plugin
+        shell: pwsh
+        run: |
+          xmake f -p windows -a x64 -m releasedbg --skyrim_vr=y --skyrim_se=y --skyrim_ae=y -y
+          xmake build -v
+
+      - name: Stage MO2 archive contents
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path staging/SKSE/Plugins | Out-Null
+          $dll = Get-ChildItem -Path plugin/build -Recurse -Filter "HeatVisionVR.dll" | Select-Object -First 1
+          if (-not $dll) {
+            throw "HeatVisionVR.dll was not produced by xmake!"
+          }
+          Copy-Item $dll.FullName -Destination staging/SKSE/Plugins/HeatVisionVR.dll -Force
+          Copy-Item config/HeatVisionVR.ini -Destination staging/SKSE/Plugins/HeatVisionVR.ini -Force
+
+          Write-Host "=== Staged MO2 archive contents ==="
+          Get-ChildItem -Path staging -Recurse -File | ForEach-Object {
+            Write-Host ("  {0} ({1} bytes)" -f $_.FullName.Substring((Resolve-Path staging).Path.Length + 1), $_.Length)
+          }
+
+      - name: Create versioned MO2 zip
+        shell: pwsh
+        run: |
+          $zipPath = Join-Path (Get-Location) "${{ steps.ver.outputs.zip_name }}"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path staging\* -DestinationPath $zipPath -CompressionLevel Optimal
+          Write-Host "Created MO2 archive: $zipPath ($( (Get-Item $zipPath).Length ) bytes)"
+
+      - name: Verify archive structure
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead("${{ steps.ver.outputs.zip_name }}")
+          $entries = $zip.Entries | ForEach-Object { $_.FullName -replace '\\','/' }
+          $zip.Dispose()
+          Write-Host "ZIP entries:"
+          $entries | ForEach-Object { Write-Host "  $_" }
+          $required = @(
+            "SkyrimVRHeatVision.esp",
+            "Meshes/Magic/HeatVisionVR/HeatVisionBeam.nif",
+            "Textures/Magic/HeatVisionVR/HeatVisionBeam.dds",
+            "SKSE/Plugins/HeatVisionVR.dll",
+            "SKSE/Plugins/HeatVisionVR.ini"
+          )
+          foreach ($req in $required) {
+            if ($entries -notcontains $req) {
+              throw "Missing required MO2 archive entry: $req"
+            }
+          }
+          Write-Host "[OK] All required MO2 entries verified!"
+
+      - name: Upload MO2 zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.ver.outputs.zip_name }}
+          path: ${{ steps.ver.outputs.zip_name }}
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}
+          files: ${{ steps.ver.outputs.zip_name }}
+          generate_release_notes: true

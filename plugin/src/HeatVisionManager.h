@@ -1,0 +1,74 @@
+#pragma once
+
+namespace HeatVision
+{
+	class Manager final :
+		public RE::BSTEventSink<RE::TESDeathEvent>,
+		public RE::BSTEventSink<RE::MenuOpenCloseEvent>
+	{
+	public:
+		static Manager& GetSingleton();
+
+		void InstallHooks();
+		void OnDataLoaded();
+		void OnGameLoaded();
+		void ApplyRuntimeSpellSettings();
+
+		// Called every frame from hooked BeamProjectile::UpdateImpl
+		void OnBeamUpdate(RE::BeamProjectile* a_projectile, float a_delta);
+
+		// RE::BSTEventSink<RE::TESDeathEvent>
+		RE::BSEventNotifyControl ProcessEvent(
+			const RE::TESDeathEvent*        a_event,
+			RE::BSTEventSource<RE::TESDeathEvent>* a_source) override;
+
+		// RE::BSTEventSink<RE::MenuOpenCloseEvent>
+		RE::BSEventNotifyControl ProcessEvent(
+			const RE::MenuOpenCloseEvent*        a_event,
+			RE::BSTEventSource<RE::MenuOpenCloseEvent>* a_source) override;
+
+	private:
+		struct HitRecord
+		{
+			RE::NiPoint3                          hitPosition{};
+			RE::NiPoint3                          hitDirection{};
+			std::chrono::steady_clock::time_point timestamp{};
+		};
+
+		void EnsureDFAPI();
+		void WireVanillaAudio();
+		void GrantSpellIfNeeded();
+		void UpdateBeamGeometry(RE::BeamProjectile* a_projectile, float a_delta);
+		void UpdateBeamVisuals(RE::NiAVObject* a_root, float a_pulseFactor);
+		void TrackBeamImpacts(RE::BeamProjectile* a_projectile, const RE::NiPoint3& a_origin, const RE::NiPoint3& a_end);
+		void TriggerDismember(RE::Actor* a_target, const RE::NiPoint3& a_hitPos, const RE::NiPoint3& a_hitDir, bool a_isCorpseSlice);
+		RE::TESObjectWEAP* ResolveSlicingWeapon() const;
+
+		static constexpr const char* kPluginName = "SkyrimVRHeatVision.esp";
+		static constexpr RE::FormID  kLocalProjID = 0x800;
+		static constexpr RE::FormID  kLocalMgefID = 0x801;
+		static constexpr RE::FormID  kLocalSpelID = 0x802;
+
+		// Vanilla Skyrim.esm reference FormIDs
+		static constexpr RE::FormID kVanillaLightningStormSpel = 0x0007E8E5;
+		static constexpr RE::FormID kVanillaIronSword          = 0x00012EB7;
+		static constexpr RE::FormID kVanillaIronGreatsword     = 0x0001359D;
+		static constexpr RE::FormID kVanillaIronWarAxe         = 0x00013790;
+		static constexpr RE::FormID kVanillaIronBattleaxe      = 0x00013980;
+		static constexpr RE::FormID kVanillaIronDagger         = 0x0001397E;
+
+		RE::BGSProjectile* _proj{ nullptr };
+		RE::EffectSetting* _mgef{ nullptr };
+		RE::SpellItem*     _spell{ nullptr };
+
+		bool  _dfAvailable{ false };
+		bool  _dfChecked{ false };
+		bool  _eventsRegistered{ false };
+		float _elapsedTime{ 0.0f };
+
+		std::mutex _hitMutex;
+		std::unordered_map<RE::FormID, HitRecord>                             _recentHits;
+		std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> _corpseCooldowns;
+		std::unordered_set<RE::FormID>                                        _deathHandled;
+	};
+}
