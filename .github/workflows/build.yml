@@ -51,7 +51,7 @@ jobs:
       - name: Checkout CommonLibSSE-NG
         shell: pwsh
         run: |
-          git clone --depth 1 --branch ng https://github.com/alandtse/CommonLibSSE-NG.git plugin/extern/CommonLibSSE-NG
+          git clone --depth 1 --recurse-submodules --shallow-submodules --branch ng https://github.com/alandtse/CommonLibSSE-NG.git plugin/extern/CommonLibSSE-NG
 
       - name: Setup XMake
         uses: xmake-io/github-action-setup-xmake@v1
