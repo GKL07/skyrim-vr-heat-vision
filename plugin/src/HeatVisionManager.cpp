@@ -89,7 +89,7 @@ namespace HeatVision
 			if (!geom) {
 				return;
 			}
-			auto& effectProp = geom->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect];
+			auto& effectProp = geom->GetGeometryRuntimeData().shaderProperty;
 			auto* effectShader = netimmerse_cast<RE::BSEffectShaderProperty*>(effectProp.get());
 			if (!effectShader) {
 				return;

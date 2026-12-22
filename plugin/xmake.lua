@@ -20,6 +20,7 @@ target("HeatVisionVR")
     })
 
     add_packages("simpleini")
+    add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN")
     add_includedirs("include", "src")
     add_headerfiles("include/**.h", "src/**.h")
     add_files("src/**.cpp")

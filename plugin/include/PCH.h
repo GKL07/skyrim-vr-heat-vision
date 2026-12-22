@@ -1,8 +1,18 @@
 #pragma once
 
+#ifndef NOMINMAX
+#	define NOMINMAX
+#endif
+
 #include "RE/Skyrim.h"
 #include "SKSE/SKSE.h"
 
+#ifdef min
+#	undef min
+#endif
+#ifdef max
+#	undef max
+#endif
 #include <SimpleIni.h>
 
 #include <algorithm>
