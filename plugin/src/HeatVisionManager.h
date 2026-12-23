@@ -15,7 +15,7 @@ namespace HeatVision
 		void ApplyRuntimeSpellSettings();
 
 		// Called every frame from hooked BeamProjectile::UpdateImpl
-		void OnBeamUpdate(RE::BeamProjectile* a_projectile, float a_delta);
+		void OnBeamUpdate(RE::BeamProjectile* a_projectile);
 
 		// RE::BSTEventSink<RE::TESDeathEvent>
 		RE::BSEventNotifyControl ProcessEvent(
@@ -38,7 +38,11 @@ namespace HeatVision
 		void EnsureDFAPI();
 		void WireVanillaAudio();
 		void GrantSpellIfNeeded();
-		void UpdateBeamGeometry(RE::BeamProjectile* a_projectile, float a_delta);
+		void UpdateBeamGeometry(
+			RE::NiAVObject& a_visuals,
+			RE::BeamProjectile& a_projectile,
+			RE::PlayerCharacter& a_player,
+			const RE::NiPoint3* a_hit);
 		void UpdateBeamVisuals(RE::NiAVObject* a_root, float a_pulseFactor);
 		void TrackBeamImpacts(RE::BeamProjectile* a_projectile, const RE::NiPoint3& a_origin, const RE::NiPoint3& a_end);
 		void TriggerDismember(RE::Actor* a_target, const RE::NiPoint3& a_hitPos, const RE::NiPoint3& a_hitDir, bool a_isCorpseSlice);
@@ -64,7 +68,6 @@ namespace HeatVision
 		bool  _dfAvailable{ false };
 		bool  _dfChecked{ false };
 		bool  _eventsRegistered{ false };
-		float _elapsedTime{ 0.0f };
 
 		std::mutex _hitMutex;
 		std::unordered_map<RE::FormID, HitRecord>                             _recentHits;

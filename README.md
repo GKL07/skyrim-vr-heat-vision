@@ -4,8 +4,8 @@ Superman-style twin crimson eye-beams for **Skyrim VR** with native **VRIK head-
 
 ## Features
 - **Twin Red Heat Vision Beams**:
-  - Cast via **VRIK gestures** (head-cast): twin blazing crimson laser beams fire from your left and right eyes and converge onto your target.
-  - Cast from **hands**: renders as two smaller parallel beams originating from your hand.
+  - In **Skyrim VR**, two beams follow the headset pose, one from each eye. This includes VRIK gestures and hand casts.
+  - The beams travel side by side in open air and converge at the projectile's impact point. Casting input still determines where the spell hits.
 - **Balanced Slicing Damage (75 DPS)**:
   - Matches vanilla *Lightning Storm*'s 75 damage/sec as a 1-handed, instant-start concentration toggle spell.
   - Untyped slicing energy (no Fire resistance check) so it still damages fire-immune enemies (Flame Atronachs, Fire Dragons, Dunmer) without triggering ash-pile overrides.
@@ -27,10 +27,10 @@ All included in updated **FUS Essentials** plus Dismembering Framework:
 - **Dismembering Framework** (Nexus 1.x + Official Asset Packs)
 
 ## Installation (Mod Organizer 2)
-1. Download the versioned archive (e.g., `SkyrimVR-HeatVision-v0.1.0-beta.1.zip`) from the [Releases](../../releases) page.
+1. Download the versioned archive (e.g., `SkyrimVR-HeatVision-v0.1.0-beta.3.zip`) from the [Releases](../../releases) page.
 2. In Mod Organizer 2, click **Install a new mod from an archive** and select the `.zip`.
 3. Enable the mod in the left pane and make sure `SkyrimVRHeatVision.esp` (ESL) is checked in the right pane.
-4. Load your save — **Heat Vision** is automatically added to your Destruction spells. Bind it to a VRIK gesture to fire from your eyes!
+4. Load your save. **Heat Vision** is automatically added to your Destruction spells. Equip it or bind it to a VRIK gesture.
 
 ## Updating / Uninstalling
 - **Update**: Uncheck/remove the previous version in MO2 and install the new versioned `.zip`.

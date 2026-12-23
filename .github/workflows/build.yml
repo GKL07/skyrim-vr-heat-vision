@@ -122,4 +122,5 @@ jobs:
         with:
           prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}
           files: ${{ steps.ver.outputs.zip_name }}
-          generate_release_notes: true
+          body_path: ${{ hashFiles(format('.github/release-notes/v{0}.md', steps.ver.outputs.version)) != '' && format('.github/release-notes/v{0}.md', steps.ver.outputs.version) || '' }}
+          generate_release_notes: ${{ hashFiles(format('.github/release-notes/v{0}.md', steps.ver.outputs.version)) == '' }}

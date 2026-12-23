@@ -1,17 +1,11 @@
-// Generates a 100% engine-valid Skyrim SE/VR (BSVersion 100) dual-eye skinned
-// Heat Vision beam mesh using ousnius/nifly.
+// Generates a Skyrim SE/VR (BSVersion 100) dual-eye skinned beam mesh.
 //
 // Hierarchy:
 //   BSFadeNode "HeatVisionBeam" (root)
 //     ├── NiNode "BeamEnd"        (engine-driven beam target position)
-//     ├── NiNode "LeftStart"      (left eye/hand beam start bone)
-//     ├── NiNode "LeftEnd"        (left beam target bone)
-//     ├── NiNode "RightStart"     (right eye/hand beam start bone)
-//     ├── NiNode "RightEnd"       (right beam target bone)
-//     ├── BSTriShape "LeftBeamCore"   (skinned to LeftStart / LeftEnd)
-//     ├── BSTriShape "LeftBeamGlow"   (skinned to LeftStart / LeftEnd)
-//     ├── BSTriShape "RightBeamCore"  (skinned to RightStart / RightEnd)
-//     └── BSTriShape "RightBeamGlow"  (skinned to RightStart / RightEnd)
+//     └── NiNode "HeatVisionVisuals" (updated by HeatVisionVR.dll)
+//          ├── LeftStart / LeftEnd, LeftBeamCore / LeftBeamGlow
+//          └── RightStart / RightEnd, RightBeamCore / RightBeamGlow
 
 #include <NifFile.hpp>
 #include <Shaders.hpp>
@@ -32,7 +26,7 @@ namespace
 {
 	constexpr float kPi = 3.14159265358979323846f;
 	constexpr float kBindLength = 1024.0f;
-	constexpr float kDefaultHalfIPD = 4.5f;  // ~6.4 cm IPD in Skyrim units (~70 units/m)
+	constexpr float kDefaultHalfIPD = 6.4f * 0.70f * 0.5f;  // Half of the default IPD in Skyrim units.
 
 	// Build a 3-plane crossed ribbon (star cross-section at 0, 60, 120 deg around +Y)
 	// extending from y = 0 to y = kBindLength.
@@ -91,6 +85,7 @@ namespace
 
 	void AddBeamLayer(
 		nifly::NifFile& nif,
+		nifly::NiNode* visualRoot,
 		const std::string& shapeName,
 		const std::string& startBoneName,
 		const std::string& endBoneName,
@@ -105,12 +100,24 @@ namespace
 		std::vector<nifly::Vector3> normals;
 		std::vector<bool> isEnd;
 
+		auto* start = nif.FindBlockByName<nifly::NiNode>(startBoneName);
+		auto* end = nif.FindBlockByName<nifly::NiNode>(endBoneName);
+		if (!start || !end) {
+			throw std::runtime_error("Missing bone node for shape: " + shapeName);
+		}
+		const auto& startPosition = start->GetTransformToParent().translation;
+		const auto& endPosition = end->GetTransformToParent().translation;
+
 		BuildCrossedRibbon(halfWidth, vRepeat, verts, tris, uvs, normals, isEnd);
+		for (auto& vertex : verts) {
+			vertex.x += startPosition.x;
+		}
 
 		nifly::NiShape* shape = nif.CreateShapeFromData(shapeName, &verts, &tris, &uvs, &normals);
 		if (!shape) {
 			throw std::runtime_error("Failed to create shape: " + shapeName);
 		}
+		nif.SetParentNode(shape, visualRoot);
 
 		// Replace default BSLightingShaderProperty with additive BSEffectShaderProperty
 		nif.DeleteShader(shape);
@@ -168,35 +175,32 @@ namespace
 				auto nsi = std::make_unique<nifly::NiSkinInstance>();
 				nsi->dataRef = dsi->dataRef;
 				nsi->skinPartitionRef = dsi->skinPartitionRef;
-				nsi->targetRef = dsi->targetRef;
+				nsi->targetRef.index = nif.GetBlockID(visualRoot);
 				nsi->boneRefs = dsi->boneRefs;
 				nif.GetHeader().ReplaceBlock(skinRef->index, std::move(nsi));
 			}
 		}
 
 		// Bind to [startBone, endBone]
-		const int startIdx = nif.GetBlockID(nif.FindBlockByName<nifly::NiNode>(startBoneName));
-		const int endIdx = nif.GetBlockID(nif.FindBlockByName<nifly::NiNode>(endBoneName));
-		if (startIdx == nifly::NIF_NPOS || endIdx == nifly::NIF_NPOS) {
-			throw std::runtime_error("Missing bone node for shape: " + shapeName);
-		}
-		std::vector<int> boneIds = { startIdx, endIdx };
+		std::vector<int> boneIds = {
+			static_cast<int>(nif.GetBlockID(start)),
+			static_cast<int>(nif.GetBlockID(end))
+		};
 		nif.SetShapeBoneIDList(shape, boneIds);
 
-		// Skin-to-bone inverse bind transforms:
-		//   Start bone rest at (0, 0, 0)         -> skinToBone = Identity
-		//   End bone rest at (0, kBindLength, 0) -> skinToBone = Translate(0, -kBindLength, 0)
+		// Subtract each bind position so the bone moves its ribbon edge without an extra IPD offset.
 		nifly::MatTransform globalToSkin;
 		globalToSkin.Clear();
 		nif.SetShapeTransformGlobalToSkin(shape, globalToSkin);
 
 		nifly::MatTransform startSkinToBone;
 		startSkinToBone.Clear();
+		startSkinToBone.translation = startPosition * -1.0f;
 		nif.SetShapeTransformSkinToBone(shape, 0, startSkinToBone);
 
 		nifly::MatTransform endSkinToBone;
 		endSkinToBone.Clear();
-		endSkinToBone.translation = nifly::Vector3(0.0f, -kBindLength, 0.0f);
+		endSkinToBone.translation = endPosition * -1.0f;
 		nif.SetShapeTransformSkinToBone(shape, 1, endSkinToBone);
 
 		// Assign exact 1.0 weights per vertex (start ring -> bone 0, end ring -> bone 1)
@@ -209,8 +213,9 @@ namespace
 		nif.UpdateSkinPartitions(shape);
 
 		// Set generous bounding spheres so VR frustum culling never clips long beams
-		nifly::BoundingSphere bigBounds(nifly::Vector3(0.0f, kBindLength * 0.5f, 0.0f), 4096.0f);
+		nifly::BoundingSphere bigBounds(nifly::Vector3(startPosition.x, kBindLength * 0.5f, 0.0f), 4096.0f);
 		shape->SetBounds(bigBounds);
+		bigBounds.center = nifly::Vector3();
 		nif.SetShapeBoneBounds(shapeName, 0, bigBounds);
 		nif.SetShapeBoneBounds(shapeName, 1, bigBounds);
 	}
@@ -241,27 +246,26 @@ int main(int argc, char** argv)
 		endXform.translation = nifly::Vector3(0.0f, kBindLength, 0.0f);
 		nif.AddNode("BeamEnd", endXform, rootNode);
 
-		// Dual-eye beam bone nodes (updated dynamically every frame by HeatVisionVR.dll)
-		nifly::MatTransform leftStartXform;
-		leftStartXform.Clear();
-		leftStartXform.translation = nifly::Vector3(-kDefaultHalfIPD, 0.0f, 0.0f);
-		nif.AddNode("LeftStart", leftStartXform, rootNode);
-		nif.AddNode("LeftEnd", endXform, rootNode);
-
-		nifly::MatTransform rightStartXform;
-		rightStartXform.Clear();
-		rightStartXform.translation = nifly::Vector3(kDefaultHalfIPD, 0.0f, 0.0f);
-		nif.AddNode("RightStart", rightStartXform, rootNode);
-		nif.AddNode("RightEnd", endXform, rootNode);
+		nifly::MatTransform identity;
+		identity.Clear();
+		auto* visualRoot = nif.AddNode("HeatVisionVisuals", identity, rootNode);
+		visualRoot->flags |= 1u;  // App culled until the DLL positions the beams.
 
 		// Classic Superman crimson heat vision: white-hot core + blazing crimson outer halo
 		const nifly::Color4 coreColor(1.0f, 0.35f, 0.25f, 1.0f);
 		const nifly::Color4 glowColor(1.0f, 0.03f, 0.01f, 0.70f);
 
-		AddBeamLayer(nif, "LeftBeamCore",  "LeftStart",  "LeftEnd",  0.95f, 8.0f, coreColor, 3.8f);
-		AddBeamLayer(nif, "LeftBeamGlow",  "LeftStart",  "LeftEnd",  2.80f, 4.0f, glowColor, 2.4f);
-		AddBeamLayer(nif, "RightBeamCore", "RightStart", "RightEnd", 0.95f, 8.0f, coreColor, 3.8f);
-		AddBeamLayer(nif, "RightBeamGlow", "RightStart", "RightEnd", 2.80f, 4.0f, glowColor, 2.4f);
+		for (const std::string side : { "Left", "Right" }) {
+			const float x = side == "Left" ? -kDefaultHalfIPD : kDefaultHalfIPD;
+			auto startBind = identity;
+			startBind.translation.x = x;
+			auto endBind = endXform;
+			endBind.translation.x = x;
+			nif.AddNode(side + "Start", startBind, visualRoot);
+			nif.AddNode(side + "End", endBind, visualRoot);
+			AddBeamLayer(nif, visualRoot, side + "BeamCore", side + "Start", side + "End", 0.95f, 8.0f, coreColor, 3.8f);
+			AddBeamLayer(nif, visualRoot, side + "BeamGlow", side + "Start", side + "End", 2.80f, 4.0f, glowColor, 2.4f);
+		}
 
 		fs::create_directories(outPath.parent_path());
 		if (nif.Save(outPath) != 0) {
@@ -281,10 +285,56 @@ int main(int argc, char** argv)
 			std::cerr << "[ERR] Expected 4 beam shapes, found " << shapes.size() << "\n";
 			return 1;
 		}
-		for (const char* reqNode : { "BeamEnd", "LeftStart", "LeftEnd", "RightStart", "RightEnd" }) {
-			if (!verify.FindBlockByName<nifly::NiNode>(reqNode)) {
-				std::cerr << "[ERR] Missing required node: " << reqNode << "\n";
-				return 1;
+		auto* visualGroup = verify.FindBlockByName<nifly::NiNode>("HeatVisionVisuals");
+		auto* engineEnd = verify.FindBlockByName<nifly::NiNode>("BeamEnd");
+		if (!engineEnd || !visualGroup || verify.GetParentNode(engineEnd) != verify.GetRootNode() ||
+			verify.GetParentNode(visualGroup) != verify.GetRootNode() || !(visualGroup->flags & 1u)) {
+			throw std::runtime_error("Invalid engine and visual nodes");
+		}
+
+		for (const std::string side : { "Left", "Right" }) {
+			auto* start = verify.FindBlockByName<nifly::NiNode>(side + "Start");
+			auto* end = verify.FindBlockByName<nifly::NiNode>(side + "End");
+			const float x = side == "Left" ? -kDefaultHalfIPD : kDefaultHalfIPD;
+			if (!start || !end || verify.GetParentNode(start) != visualGroup ||
+				verify.GetParentNode(end) != visualGroup ||
+				start->GetTransformToParent().translation.x != x ||
+				end->GetTransformToParent().translation.x != x) {
+				throw std::runtime_error("Invalid " + side + " beam bones");
+			}
+			const std::vector<int> expectedBones = {
+				static_cast<int>(verify.GetBlockID(start)),
+				static_cast<int>(verify.GetBlockID(end))
+			};
+			for (const char* layer : { "Core", "Glow" }) {
+				auto* shape = verify.FindBlockByName<nifly::BSTriShape>(side + "Beam" + layer);
+				std::vector<int> bones;
+				nifly::MatTransform startBind;
+				nifly::MatTransform endBind;
+				const auto* skin = shape ? verify.GetHeader().GetBlock<nifly::NiSkinInstance>(shape->SkinInstanceRef()) : nullptr;
+				if (!skin || verify.GetHeader().GetBlock(skin->targetRef) != visualGroup ||
+					verify.GetParentNode(shape) != visualGroup || verify.GetShapeBoneIDList(shape, bones) != 2 ||
+					bones != expectedBones || !verify.GetShapeTransformSkinToBone(shape, 0, startBind) ||
+					!verify.GetShapeTransformSkinToBone(shape, 1, endBind) ||
+					startBind.translation != start->GetTransformToParent().translation * -1.0f ||
+					endBind.translation != end->GetTransformToParent().translation * -1.0f) {
+					throw std::runtime_error("Invalid skin binding for " + side + "Beam" + layer);
+				}
+
+				std::size_t startVertices = 0;
+				std::size_t endVertices = 0;
+				for (const auto& vertex : shape->vertData) {
+					const bool atStart = vertex.vert.y == 0.0f;
+					const bool atEnd = vertex.vert.y == kBindLength;
+					if ((!atStart && !atEnd) || vertex.weights[0] != 1.0f || vertex.weightBones[0] != atEnd) {
+						throw std::runtime_error("Invalid skin weight for " + side + "Beam" + layer);
+					}
+					startVertices += atStart;
+					endVertices += atEnd;
+				}
+				if (startVertices != 6 || endVertices != 6) {
+					throw std::runtime_error("Invalid ribbon geometry for " + side + "Beam" + layer);
+				}
 			}
 		}
 
