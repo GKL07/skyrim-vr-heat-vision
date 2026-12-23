@@ -9,6 +9,9 @@ namespace HeatVision
 	{
 		// Skyrim world scale: ~70 units per meter => 0.70 units per centimeter
 		constexpr float kCmToSkyrim = 0.70f;
+		constexpr auto kCastVisualHold = std::chrono::milliseconds(225);
+		constexpr auto kCastMatchWindow = std::chrono::seconds(1);
+		constexpr float kRibbonLength = 1024.0f;  // Matches the rigid mesh in nifgen.
 
 		struct BeamUpdateHook
 		{
@@ -36,7 +39,7 @@ namespace HeatVision
 			static void thunk(RE::PlayerCharacter* a_player, float a_delta)
 			{
 				func(a_player, a_delta);
-				Manager::GetSingleton().OnPlayerUpdate(*a_player);
+				Manager::GetSingleton().QueueBeamUpdate();
 			}
 
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -163,6 +166,7 @@ namespace HeatVision
 		if (!_eventsRegistered) {
 			if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
 				events->AddEventSink<RE::TESDeathEvent>(this);
+				events->AddEventSink<RE::TESSpellCastEvent>(this);
 			}
 			if (auto* ui = RE::UI::GetSingleton()) {
 				ui->AddEventSink<RE::MenuOpenCloseEvent>(this);
@@ -192,6 +196,8 @@ namespace HeatVision
 		{
 			std::scoped_lock lock(_beamMutex);
 			_beamFrame.reset();
+			_lastPlayerCast = {};
+			_beamActive = false;
 		}
 		if (_beamModel && _beamModel->parent) {
 			_beamModel->parent->DetachChild(_beamModel.get());
@@ -199,6 +205,7 @@ namespace HeatVision
 		_beamVisuals = nullptr;
 		_beamModel.reset();
 		_beamModelUnavailable = false;
+		_loggedBeamPose = false;
 	}
 
 	void Manager::EnsureDFAPI()
@@ -302,7 +309,8 @@ namespace HeatVision
 
 		auto& runtime = a_projectile->GetProjectileRuntimeData();
 		const auto shooter = runtime.shooter.get();
-		if (!shooter || shooter.get() != RE::PlayerCharacter::GetSingleton()) {
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player || (shooter && shooter.get() != player)) {
 			return;
 		}
 
@@ -315,46 +323,103 @@ namespace HeatVision
 		}
 
 		const auto origin = a_projectile->GetPosition();
-		const auto handle = a_projectile->GetHandle();
+		const auto now = std::chrono::steady_clock::now();
 		{
 			std::scoped_lock lock(_beamMutex);
-			if (runtime.flags.any(RE::Projectile::Flags::kFading, RE::Projectile::Flags::kDestroyed)) {
-				if (_beamFrame && _beamFrame->projectile == handle) {
-					_beamFrame.reset();
-				}
-			} else {
-				RE::NiTransform aim;
-				if (auto* root = a_projectile->Get3D()) {
-					aim.rotate = root->world.rotate;
-				}
-				if (runtime.linearVelocity.SqrLength() > 1e-4f) {
-					aim.rotate = BuildBeamBasis(runtime.linearVelocity, GetColumn(aim.rotate, 2));
-				}
-				aim.translate = origin;
-				_beamFrame = BeamFrame{ handle, aim, hit, runtime.castingSource, runtime.livingTime, std::chrono::steady_clock::now() };
+			// An instant cast may have already dropped its shooter handle by this update.
+			if (!shooter && now - _lastPlayerCast > kCastMatchWindow) {
+				return;
 			}
+			RE::NiTransform aim;
+			if (auto* root = a_projectile->Get3D()) {
+				aim.rotate = root->world.rotate;
+			}
+			if (runtime.linearVelocity.SqrLength() > 1e-4f) {
+				aim.rotate = BuildBeamBasis(runtime.linearVelocity, GetColumn(aim.rotate, 2));
+			}
+			aim.translate = origin;
+			_beamFrame = BeamFrame{ aim, hit, runtime.castingSource, runtime.livingTime, now };
+			_beamActive = true;
 		}
 
 		TrackBeamImpacts(a_projectile, origin, hit.value_or(origin + runtime.linearVelocity));
+		QueueBeamUpdate();
 	}
 
-	void Manager::OnPlayerUpdate(RE::PlayerCharacter& a_player)
+	void Manager::QueueBeamUpdate()
+	{
+		if (!_beamActive || _beamTaskQueued.exchange(true)) {
+			return;
+		}
+		SKSE::GetTaskInterface()->AddTask([] {
+			auto& manager = Manager::GetSingleton();
+			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+				manager.UpdateCameraBeam(*player);
+			}
+			manager._beamTaskQueued = false;
+		});
+	}
+
+	void Manager::UpdateCameraBeam(RE::PlayerCharacter& a_player)
 	{
 		std::optional<BeamFrame> frame;
 		{
 			std::scoped_lock lock(_beamMutex);
-			frame = _beamFrame;
+			const auto now = std::chrono::steady_clock::now();
+			if (_beamFrame && now - _beamFrame->updated <= kCastVisualHold) {
+				frame = _beamFrame;
+			} else if (now - _lastPlayerCast <= kCastVisualHold) {
+				frame.emplace();
+				frame->source = RE::MagicSystem::CastingSource::kInstant;
+				frame->updated = _lastPlayerCast;
+			} else {
+				_beamFrame.reset();
+				_beamActive = false;
+			}
 		}
 
-		auto* scene = RE::Main::WorldRootNode();
 		const auto* vrNodes = a_player.GetVRNodeData();
-		const auto* hmd = vrNodes ? vrNodes->HmdNode.get() : nullptr;
-		if (!frame || std::chrono::steady_clock::now() - frame->updated > std::chrono::milliseconds(150) ||
-			!frame->projectile.get() || !scene || scene->world.scale <= 1e-4f || (vrNodes && !hmd)) {
+		const auto* spellOrigin = vrNodes ? vrNodes->SpellOrigin.get() : nullptr;
+		auto* spellParent = spellOrigin ? spellOrigin->parent : nullptr;
+		const auto* cell = a_player.GetParentCell();
+		const auto* cellData = cell ? cell->GetRuntimeData().loadedData : nullptr;
+		auto* scene = spellParent ? spellParent : (cellData ? cellData->cell3D.get() : nullptr);
+		if (!scene) {
+			scene = RE::Main::WorldRootNode();
+		}
+		if (!frame || !scene || scene->world.scale <= 1e-4f) {
 			if (_beamVisuals) {
 				_beamVisuals->SetAppCulled(true);
 			}
 			return;
+		}
+
+		const bool isVR = REL::Module::IsVR();
+		const auto* hmd = vrNodes ? vrNodes->HmdNode.get() : nullptr;
+		auto* camera = RE::PlayerCamera::GetSingleton();
+		const auto* cameraRoot = camera ? camera->cameraRoot.get() : nullptr;
+		RE::NiTransform pose = frame->aim;
+		if (isVR || frame->source == RE::MagicSystem::CastingSource::kInstant) {
+			if (hmd) {
+				pose = hmd->world;
+			} else if (cameraRoot) {
+				pose = cameraRoot->world;
+			} else {
+				RE::NiPoint3 forward;
+				static_cast<RE::Actor&>(a_player).GetEyeVector(pose.translate, forward, true);
+				pose.rotate = BuildBeamBasis(forward, RE::NiPoint3{ 0.0f, 0.0f, 1.0f });
+			}
+		}
+		pose.scale = 1.0f;
+		bool eyeCast = isVR || (frame->source != RE::MagicSystem::CastingSource::kLeftHand &&
+		                       frame->source != RE::MagicSystem::CastingSource::kRightHand);
+		if (!isVR && cameraRoot) {
+			const auto distance = pose.translate.GetDistance(cameraRoot->world.translate);
+			const auto radius = Settings::GetSingleton().headCastDetectRadiusCm * kCmToSkyrim;
+			eyeCast = eyeCast || distance <= radius * 0.5f;
+			if (eyeCast && distance <= radius) {
+				pose.translate = cameraRoot->world.translate;
+			}
 		}
 
 		if (!_beamModel) {
@@ -379,8 +444,10 @@ namespace HeatVision
 					_beamVisuals = node->GetObjectByName(RE::BSFixedString("HeatVisionVisuals"));
 				}
 			}
-			if (!_beamVisuals) {
-				logger::error("Camera beam mesh {} is missing HeatVisionVisuals.", mesh);
+			if (!_beamVisuals || !_beamVisuals->GetObjectByName(RE::BSFixedString("LeftBeam")) ||
+				!_beamVisuals->GetObjectByName(RE::BSFixedString("RightBeam"))) {
+				logger::error("Camera beam mesh {} is missing the left or right ribbon pivot.", mesh);
+				_beamVisuals = nullptr;
 				_beamModel.reset();
 				_beamModelUnavailable = true;
 				return;
@@ -392,23 +459,12 @@ namespace HeatVision
 				_beamModel->parent->DetachChild(_beamModel.get());
 			}
 			scene->AttachChild(_beamModel.get(), true);
-			logger::info("Attached Heat Vision to the world scene using the {} pose.", hmd ? "player HMD" : "player cast");
 		}
-
-		RE::NiTransform pose = hmd ? hmd->world : frame->aim;
-		pose.scale = 1.0f;
-		bool eyeCast = vrNodes || (frame->source != RE::MagicSystem::CastingSource::kLeftHand &&
-		                          frame->source != RE::MagicSystem::CastingSource::kRightHand);
-		if (!vrNodes) {
-			if (auto* camera = RE::PlayerCamera::GetSingleton(); camera && camera->cameraRoot) {
-				const auto& cameraPos = camera->cameraRoot->world.translate;
-				const auto distance = pose.translate.GetDistance(cameraPos);
-				const auto radius = Settings::GetSingleton().headCastDetectRadiusCm * kCmToSkyrim;
-				eyeCast = eyeCast || distance <= radius * 0.5f;
-				if (eyeCast && distance <= radius) {
-					pose.translate = cameraPos;
-				}
-			}
+		if (!_loggedBeamPose) {
+			const auto* branch = spellParent ? "VR spell" : (cellData ? "loaded cell" : "world");
+			logger::info("Rendering Heat Vision using the {} pose in the {} scene.",
+				hmd ? "player HMD" : (isVR ? "VR camera fallback" : "player cast"), branch);
+			_loggedBeamPose = true;
 		}
 
 		// Keep the mesh in the rendered world, with its entire root following the casting pose.
@@ -433,35 +489,33 @@ namespace HeatVision
 		const RE::NiPoint3 separation{ halfSpacing, 0.0f, 0.0f };
 		const RE::NiPoint3 up{ 0.0f, 0.0f, 1.0f };
 
+		const RE::NiPoint3 forwardEnd{ 0.0f, cfg.range, verticalOffset };
 		const auto toLocal = a_pose.Invert();
-		const auto shotEnd = a_frame.aim.translate + GetColumn(a_frame.aim.rotate, 1) * cfg.range;
-		const auto end = toLocal * a_frame.hit.value_or(shotEnd);
-		// A hit behind the eyes must never draw a beam back through the headset.
-		if (a_frame.hit && a_eyeCast && !(end.y > center.y)) {
-			a_visuals.SetAppCulled(true);
-			return;
-		}
-		const auto visibleEnd = end.y > center.y ? end : RE::NiPoint3{ 0.0f, cfg.range, verticalOffset };
+		const auto hit = a_frame.hit ? toLocal * *a_frame.hit : forwardEnd;
+		const bool hitAhead = a_frame.hit && hit.y > center.y;
+		const auto end = hitAhead ? hit : forwardEnd;
 
-		const auto placePair = [&](const char* startName, const char* endName,
-		                           const RE::NiPoint3& startPoint, const RE::NiPoint3& endPoint) {
-			auto* start = a_visuals.GetObjectByName(RE::BSFixedString(startName));
-			auto* finish = a_visuals.GetObjectByName(RE::BSFixedString(endName));
-			if (!start || !finish) {
+		const auto placeBeam = [&](const char* name, const RE::NiPoint3& start, const RE::NiPoint3& finish) {
+			auto* beam = a_visuals.GetObjectByName(RE::BSFixedString(name));
+			if (!beam) {
 				return;
 			}
-
-			const auto rotation = BuildBeamBasis(endPoint - startPoint, up);
-			start->local.translate = startPoint;
-			start->local.rotate = rotation;
-			start->local.scale = thickness;
-			finish->local.translate = endPoint;
-			finish->local.rotate = rotation;
-			finish->local.scale = thickness;
+			const auto offset = finish - start;
+			auto rotation = BuildBeamBasis(offset, up);
+			const float stretch = offset.Length() / kRibbonLength;
+			// Stretch only along the ribbon axis so distance does not change the eye-beam width.
+			for (auto& row : rotation.entry) {
+				row[0] *= thickness;
+				row[1] *= stretch;
+				row[2] *= thickness;
+			}
+			beam->local.translate = start;
+			beam->local.rotate = rotation;
 		};
 
-		placePair("LeftStart", "LeftEnd", center - separation, a_frame.hit ? visibleEnd : visibleEnd - separation);
-		placePair("RightStart", "RightEnd", center + separation, a_frame.hit ? visibleEnd : visibleEnd + separation);
+		placeBeam("LeftBeam", center - separation, hitAhead ? end : end - separation);
+		placeBeam("RightBeam", center + separation, hitAhead ? end : end + separation);
+
 		const float pulse = 1.0f + cfg.pulseAmount * std::sin(a_frame.pulseTime * cfg.pulseSpeed);
 		UpdateBeamVisuals(&a_visuals, pulse);
 		a_visuals.SetAppCulled(false);
@@ -634,6 +688,22 @@ namespace HeatVision
 			});
 		}
 
+		return RE::BSEventNotifyControl::kContinue;
+	}
+
+	RE::BSEventNotifyControl Manager::ProcessEvent(
+		const RE::TESSpellCastEvent* a_event,
+		RE::BSTEventSource<RE::TESSpellCastEvent>*)
+	{
+		if (_spell && a_event && a_event->spell == _spell->GetFormID() &&
+			a_event->object.get() == RE::PlayerCharacter::GetSingleton()) {
+			{
+				std::scoped_lock lock(_beamMutex);
+				_lastPlayerCast = std::chrono::steady_clock::now();
+				_beamActive = true;
+			}
+			QueueBeamUpdate();
+		}
 		return RE::BSEventNotifyControl::kContinue;
 	}
 

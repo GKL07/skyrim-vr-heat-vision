@@ -6,6 +6,7 @@ namespace HeatVision
 {
 	class Manager final :
 		public RE::BSTEventSink<RE::TESDeathEvent>,
+		public RE::BSTEventSink<RE::TESSpellCastEvent>,
 		public RE::BSTEventSink<RE::MenuOpenCloseEvent>
 	{
 	public:
@@ -19,12 +20,16 @@ namespace HeatVision
 
 		// Called every frame from hooked BeamProjectile::UpdateImpl
 		void OnBeamUpdate(RE::BeamProjectile* a_projectile);
-		void OnPlayerUpdate(RE::PlayerCharacter& a_player);
+		void QueueBeamUpdate();
 
 		// RE::BSTEventSink<RE::TESDeathEvent>
 		RE::BSEventNotifyControl ProcessEvent(
 			const RE::TESDeathEvent*        a_event,
 			RE::BSTEventSource<RE::TESDeathEvent>* a_source) override;
+
+		RE::BSEventNotifyControl ProcessEvent(
+			const RE::TESSpellCastEvent* a_event,
+			RE::BSTEventSource<RE::TESSpellCastEvent>* a_source) override;
 
 		// RE::BSTEventSink<RE::MenuOpenCloseEvent>
 		RE::BSEventNotifyControl ProcessEvent(
@@ -41,7 +46,6 @@ namespace HeatVision
 
 		struct BeamFrame
 		{
-			RE::ObjectRefHandle projectile;
 			RE::NiTransform aim;
 			std::optional<RE::NiPoint3> hit;
 			RE::MagicSystem::CastingSource source;
@@ -52,6 +56,7 @@ namespace HeatVision
 		void EnsureDFAPI();
 		void WireVanillaAudio();
 		void GrantSpellIfNeeded();
+		void UpdateCameraBeam(RE::PlayerCharacter& a_player);
 		void UpdateBeamGeometry(
 			RE::NiAVObject& a_visuals,
 			const RE::NiTransform& a_pose,
@@ -85,9 +90,13 @@ namespace HeatVision
 
 		std::mutex _beamMutex;
 		std::optional<BeamFrame> _beamFrame;
+		std::chrono::steady_clock::time_point _lastPlayerCast{};
+		std::atomic_bool _beamActive{ false };
+		std::atomic_bool _beamTaskQueued{ false };
 		RE::NiPointer<RE::NiNode> _beamModel;
 		RE::NiAVObject* _beamVisuals{ nullptr };  // Owned by _beamModel.
 		bool _beamModelUnavailable{ false };
+		bool _loggedBeamPose{ false };
 
 		std::mutex _hitMutex;
 		std::unordered_map<RE::FormID, HitRecord>                             _recentHits;
