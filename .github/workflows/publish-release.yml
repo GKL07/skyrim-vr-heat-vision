@@ -4,22 +4,36 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: 'Build workflow run ID containing the verified MO2 zip artifact'
+        description: 'Build workflow run ID containing the verified HeatVisionVR.dll artifact'
+        required: true
+        type: string
+      source_artifact:
+        description: 'Artifact name to pull from run_id (e.g. SkyrimVR-HeatVision-v0.1.0-beta.1.zip)'
         required: true
         type: string
       tag:
-        description: 'Release tag (e.g. v0.1.0-beta.1)'
+        description: 'Release tag (e.g. v0.1.0-beta.2)'
         required: true
         type: string
       zip_name:
-        description: 'Artifact & asset zip name (e.g. SkyrimVR-HeatVision-v0.1.0-beta.1.zip)'
+        description: 'Output MO2 zip name (e.g. SkyrimVR-HeatVision-v0.1.0-beta.2.zip)'
         required: true
         type: string
+      refresh_esp_and_ini:
+        description: 'Regenerate SkyrimVRHeatVision.esp, DDS, and copy config/HeatVisionVR.ini before packaging'
+        required: false
+        default: true
+        type: boolean
       prerelease:
         description: 'Mark as pre-release'
         required: false
         default: true
         type: boolean
+      release_notes:
+        description: 'Optional extra changelog notes for this release'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -32,13 +46,44 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download verified MO2 zip artifact
+      - name: Download verified artifact and repackage
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p release-assets
-          gh run download "${{ inputs.run_id }}" -n "${{ inputs.zip_name }}" -D release-assets
-          ls -lh release-assets/
+          mkdir -p downloaded staging release-assets
+          gh run download "${{ inputs.run_id }}" -n "${{ inputs.source_artifact }}" -D downloaded
+          unzip -q "downloaded/${{ inputs.source_artifact }}" -d staging
+
+          if [ "${{ inputs.refresh_esp_and_ini }}" = "true" ]; then
+            python3 tools/generate_esp.py -o staging/SkyrimVRHeatVision.esp
+            python3 tools/generate_dds.py -o staging/Textures/Magic/HeatVisionVR/HeatVisionBeam.dds
+            cp config/HeatVisionVR.ini staging/SKSE/Plugins/HeatVisionVR.ini
+          fi
+
+          (cd staging && zip -qr "../release-assets/${{ inputs.zip_name }}" .)
+
+          python3 -c '
+          import zipfile, struct
+          zp = "release-assets/${{ inputs.zip_name }}"
+          with zipfile.ZipFile(zp) as z:
+              names = set(z.namelist())
+              required = [
+                  "SkyrimVRHeatVision.esp",
+                  "Meshes/Magic/HeatVisionVR/HeatVisionBeam.nif",
+                  "Textures/Magic/HeatVisionVR/HeatVisionBeam.dds",
+                  "SKSE/Plugins/HeatVisionVR.dll",
+                  "SKSE/Plugins/HeatVisionVR.ini",
+              ]
+              for r in required:
+                  assert r in names, f"Missing required entry: {r}"
+              esp = z.read("SkyrimVRHeatVision.esp")
+              # Verify first record inside first GRUP has master byte 0x01
+              tes4_size = struct.unpack_from("<I", esp, 4)[0]
+              first_rec_off = 24 + tes4_size + 24
+              first_fid = struct.unpack_from("<I", esp, first_rec_off + 12)[0]
+              assert (first_fid >> 24) == 0x01, f"Bad ESP FormID master byte: {first_fid:#010x}"
+              print(f"[OK] Verified {zp} (first record FormID = {first_fid:#010x})")
+          '
 
       - name: Create GitHub Release with MO2 zip
         uses: softprops/action-gh-release@v2
@@ -50,20 +95,11 @@ jobs:
           body: |
             ## Skyrim VR Heat Vision — ${{ inputs.tag }} (MO2 Ready)
 
-            Download `${{ inputs.zip_name }}` below and drop it straight into **Mod Organizer 2** (*Install a new mod from an archive*), enable the mod, and enable `SkyrimVRHeatVision.esp` (ESL).
+            Download `${{ inputs.zip_name }}` below and install it straight into **Mod Organizer 2** (*Install a new mod from an archive*).
 
-            ### What's Included
-            - **Twin Crimson Heat Vision Beams**:
-              - Cast via **VRIK gestures** (head-cast): twin blazing red laser beams fire from both eyes and converge on your target.
-              - Cast from **hands**: two smaller parallel beams fire from your hand.
-            - **Lightning Storm DPS (75/sec), Untyped Slicing**:
-              - Instant 1-handed concentration toggle spell, auto-granted on spawn with **zero Papyrus scripts** saved in your save file.
-              - Untyped damage (no Fire resistance) so it damages fire-immune enemies while letting **Dismembering Framework** handle slicing kills.
-            - **Dismembering Framework (Nexus 1.x) Native Integration**:
-              - Calls DF's C++ SKSE API with the exact 3D impact point where the beam hits so you slice off whichever limb or head you aim at (supports corpses too if enabled in DF).
-            - **Live Hot-Reloadable `.ini`**:
-              - Edit `SKSE/Plugins/HeatVisionVR.ini` while paused and close any in-game menu to dial in eye spacing (IPD), vertical offset, beam thickness, color, damage, Magicka cost, and dismemberment settings without restarting Skyrim VR.
+            ${{ inputs.release_notes }}
 
-            ### Safe Updates & Uninstall
-            - **Update**: Disable/remove the previous version in MO2 and install the new versioned `.zip`.
-            - **Uninstall**: Unequip the spell (and unbind it from VRIK), then disable/remove in MO2. Zero saved scripts or Windows hooks.
+            ### Installation / Updating (MO2)
+            1. Disable or remove any previous `SkyrimVR-HeatVision-*` version in MO2.
+            2. Install `${{ inputs.zip_name }}` in MO2 and enable both the mod (left pane) and `SkyrimVRHeatVision.esp` (right pane, ESL).
+            3. Load your save — **Heat Vision** is automatically added under **Magic → Destruction**.

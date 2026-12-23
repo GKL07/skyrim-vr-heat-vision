@@ -28,10 +28,13 @@ from pathlib import Path
 FORM_EITHER_HAND = 0x00013F44  # BGSEquipSlot: EitherHand
 FORM_DESTRUCTION_MENU_OBJ = 0x000A6459  # Optional fallback (0 if omitted)
 
-# Local ESL FormIDs (light plugin range: 0x000800 .. 0x000FFF)
-FORM_PROJ_HEAT_VISION = 0x00000800
-FORM_MGEF_HEAT_VISION = 0x00000801
-FORM_SPEL_HEAT_VISION = 0x00000802
+# Local ESL FormIDs:
+#   Master 0x00 = Skyrim.esm
+#   Master 0x01 = this plugin (SkyrimVRHeatVision.esp)
+#   Low 12 bits 0x800..0xFFF = valid ESL light plugin range
+FORM_PROJ_HEAT_VISION = 0x01000800
+FORM_MGEF_HEAT_VISION = 0x01000801
+FORM_SPEL_HEAT_VISION = 0x01000802
 
 PLUGIN_VERSION_HEADER = 1.70  # Compatible with Skyrim VR & SE 1.5.97+ (no BEES needed)
 FORM_VERSION = 44  # SSE / Skyrim VR Form Version 44
@@ -163,9 +166,10 @@ def build_proj_record() -> bytes:
     )
     assert len(data_payload) == 92, f"PROJ DATA must be 92 bytes, got {len(data_payload)}"
     data = pack_subrecord(b"DATA", data_payload)
+    nam1 = pack_subrecord(b"NAM1", b"\x00")  # Muzzle flash model (empty, required subrecord)
     vnam = pack_subrecord(b"VNAM", struct.pack("<I", 1))  # Sound level: Normal
 
-    return pack_record(b"PROJ", FORM_PROJ_HEAT_VISION, edid + obnd + full + modl + data + vnam)
+    return pack_record(b"PROJ", FORM_PROJ_HEAT_VISION, edid + obnd + full + modl + data + nam1 + vnam)
 
 
 def build_mgef_record() -> bytes:
@@ -174,7 +178,7 @@ def build_mgef_record() -> bytes:
     Untyped DamageHealth concentration aimed beam effect:
       - Resist Value = -1 (None) -> damages fire-immune enemies at full power
       - No MagicDamageFire keyword -> avoids FEC ash override, lets DF slice
-      - School = Destruction (19), Skill Level = 0 (usable immediately)
+      - School = Destruction (20), Skill Level = 0 (usable immediately)
     """
     edid = pack_subrecord(b"EDID", pack_zstring("HV_HeatVisionEffect"))
     full = pack_subrecord(b"FULL", pack_zstring("Heat Vision"))
@@ -201,7 +205,7 @@ def build_mgef_record() -> bytes:
     #   0x00 uint32 flags
     #   0x04 float  baseCost
     #   0x08 uint32 associatedItem
-    #   0x0C int32  magicSkill        (19 = Destruction, -1 = None)
+    #   0x0C int32  magicSkill        (20 = Destruction, -1 = None)
     #   0x10 int32  resistValue       (-1 = None! Untyped slicing heat!)
     #   0x14 uint16 counterEffectCount
     #   0x16 uint16 pad
@@ -242,7 +246,7 @@ def build_mgef_record() -> bytes:
         mgef_flags,
         1.84,  # baseCost (~138 magicka/sec at magnitude 75, overridden live by INI)
         0,     # associatedItem
-        19,    # magicSkill = Destruction
+        20,    # magicSkill = Destruction (RE::ActorValue::kDestruction = 20)
         -1,    # resistValue = None (damages fire-immune enemies!)
         0,     # counterEffectCount
         0,     # padding
@@ -378,7 +382,8 @@ def verify_plugin(data: bytes) -> None:
             rtag, rsize, rflags, rfid, _, rver, _ = struct.unpack_from("<4sIIIIHH", data, rec_off)
             assert rtag == glabel, f"Record {rtag!r} inside GRUP {glabel!r}"
             assert rver == FORM_VERSION, f"Record {rtag!r} has wrong form version {rver}"
-            assert 0x800 <= rfid <= 0xFFF, f"ESL FormID {rfid:#x} out of valid ESL range 0x800..0xFFF!"
+            assert (rfid >> 24) == 0x01, f"New record FormID {rfid:#010x} must have master index 0x01!"
+            assert 0x800 <= (rfid & 0xFFFFFF) <= 0xFFF, f"ESL local FormID {rfid:#010x} out of valid ESL range 0x800..0xFFF!"
             sub_off = rec_off + 24
             sub_end = sub_off + rsize
             assert sub_end <= gend, f"Record {rtag!r} overflows GRUP"
