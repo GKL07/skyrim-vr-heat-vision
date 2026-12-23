@@ -266,7 +266,7 @@ namespace HeatVision
 			return;
 		}
 
-		const auto& runtime = a_projectile->GetProjectileRuntimeData();
+		auto& runtime = a_projectile->GetProjectileRuntimeData();
 		const auto shooter = runtime.shooter.get();
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		auto* root = a_projectile->Get3D();
