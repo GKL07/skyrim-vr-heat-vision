@@ -27,7 +27,7 @@ All included in updated **FUS Essentials** plus Dismembering Framework:
 - **Dismembering Framework** (Nexus 1.x + Official Asset Packs)
 
 ## Installation (Mod Organizer 2)
-1. Download the versioned archive (e.g., `SkyrimVR-HeatVision-v0.1.0-beta.3.zip`) from the [Releases](../../releases) page.
+1. Download the versioned archive (e.g., `SkyrimVR-HeatVision-v0.1.0-beta.4.zip`) from the [Releases](../../releases) page.
 2. In Mod Organizer 2, click **Install a new mod from an archive** and select the `.zip`.
 3. Enable the mod in the left pane and make sure `SkyrimVRHeatVision.esp` (ESL) is checked in the right pane.
 4. Load your save. **Heat Vision** is automatically added to your Destruction spells. Equip it or bind it to a VRIK gesture.

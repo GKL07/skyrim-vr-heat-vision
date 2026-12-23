@@ -1,11 +1,8 @@
 // Generates a Skyrim SE/VR (BSVersion 100) dual-eye skinned beam mesh.
 //
 // Hierarchy:
-//   BSFadeNode "HeatVisionBeam" (root)
-//     ├── NiNode "BeamEnd"        (engine-driven beam target position)
-//     └── NiNode "HeatVisionVisuals" (updated by HeatVisionVR.dll)
-//          ├── LeftStart / LeftEnd, LeftBeamCore / LeftBeamGlow
-//          └── RightStart / RightEnd, RightBeamCore / RightBeamGlow
+//   HeatVisionBeam.nif: HeatVisionVisuals contains both skinned ribbons.
+//   HeatVisionProjectile.nif: BeamEnd is the only child and marks the engine target.
 
 #include <NifFile.hpp>
 #include <Shaders.hpp>
@@ -27,6 +24,15 @@ namespace
 	constexpr float kPi = 3.14159265358979323846f;
 	constexpr float kBindLength = 1024.0f;
 	constexpr float kDefaultHalfIPD = 6.4f * 0.70f * 0.5f;  // Half of the default IPD in Skyrim units.
+
+	void CreateModel(nifly::NifFile& nif, const char* name)
+	{
+		nif.Create(nifly::NiVersion::getSSE());
+		auto root = std::make_unique<nifly::BSFadeNode>();
+		root->name.get() = name;
+		root->flags = 14;
+		nif.GetHeader().ReplaceBlock(0, std::move(root));
+	}
 
 	// Build a 3-plane crossed ribbon (star cross-section at 0, 60, 120 deg around +Y)
 	// extending from y = 0 to y = kBindLength.
@@ -226,25 +232,19 @@ int main(int argc, char** argv)
 	const fs::path outPath = (argc > 1)
 		? fs::path(argv[1])
 		: fs::path("dist/Meshes/Magic/HeatVisionVR/HeatVisionBeam.nif");
+	const auto projectilePath = outPath.parent_path() / "HeatVisionProjectile.nif";
 
 	try {
-		nifly::NifFile nif;
-		nif.Create(nifly::NiVersion::getSSE());
-
-		// Ensure root is a BSFadeNode named "HeatVisionBeam" (required by Skyrim SE/VR)
-		{
-			auto fadeRoot = std::make_unique<nifly::BSFadeNode>();
-			fadeRoot->name.get() = "HeatVisionBeam";
-			fadeRoot->flags = 14;  // standard Skyrim SE BSFadeNode flags
-			nif.GetHeader().ReplaceBlock(0, std::move(fadeRoot));
+		if (outPath.filename() == projectilePath.filename()) {
+			throw std::runtime_error("Choose a different filename for the visual mesh");
 		}
+		nifly::NifFile nif;
+		CreateModel(nif, "HeatVisionBeam");
 		auto* rootNode = nif.GetRootNode();
 
-		// Standard engine-driven BeamEnd node
 		nifly::MatTransform endXform;
 		endXform.Clear();
 		endXform.translation = nifly::Vector3(0.0f, kBindLength, 0.0f);
-		nif.AddNode("BeamEnd", endXform, rootNode);
 
 		nifly::MatTransform identity;
 		identity.Clear();
@@ -267,7 +267,9 @@ int main(int argc, char** argv)
 			AddBeamLayer(nif, visualRoot, side + "BeamGlow", side + "Start", side + "End", 2.80f, 4.0f, glowColor, 2.4f);
 		}
 
-		fs::create_directories(outPath.parent_path());
+		if (outPath.has_parent_path()) {
+			fs::create_directories(outPath.parent_path());
+		}
 		if (nif.Save(outPath) != 0) {
 			std::cerr << "[ERR] Failed to save NIF to " << outPath << "\n";
 			return 1;
@@ -286,10 +288,9 @@ int main(int argc, char** argv)
 			return 1;
 		}
 		auto* visualGroup = verify.FindBlockByName<nifly::NiNode>("HeatVisionVisuals");
-		auto* engineEnd = verify.FindBlockByName<nifly::NiNode>("BeamEnd");
-		if (!engineEnd || !visualGroup || verify.GetParentNode(engineEnd) != verify.GetRootNode() ||
-			verify.GetParentNode(visualGroup) != verify.GetRootNode() || !(visualGroup->flags & 1u)) {
-			throw std::runtime_error("Invalid engine and visual nodes");
+		if (!visualGroup || verify.GetParentNode(visualGroup) != verify.GetRootNode() ||
+			!(visualGroup->flags & 1u) || verify.FindBlockByName<nifly::NiNode>("BeamEnd")) {
+			throw std::runtime_error("Invalid camera beam hierarchy");
 		}
 
 		for (const std::string side : { "Left", "Right" }) {
@@ -342,6 +343,21 @@ int main(int argc, char** argv)
 		          << " (" << fs::file_size(outPath) << " bytes, SSE BSVersion "
 		          << verify.GetHeader().GetVersion().Stream() << ", "
 		          << shapes.size() << " skinned beam shapes)\n";
+
+		nifly::NifFile projectile;
+		CreateModel(projectile, "HeatVisionProjectile");
+		projectile.AddNode("BeamEnd", endXform, projectile.GetRootNode());
+		nifly::NifFile verifyProjectile;
+		if (projectile.Save(projectilePath) != 0 || verifyProjectile.Load(projectilePath) != 0) {
+			throw std::runtime_error("Could not save and reload the engine projectile mesh");
+		}
+		auto* engineEnd = verifyProjectile.FindBlockByName<nifly::NiNode>("BeamEnd");
+		if (!engineEnd || verifyProjectile.GetParentNode(engineEnd) != verifyProjectile.GetRootNode() ||
+			engineEnd->GetTransformToParent().translation != endXform.translation ||
+			!verifyProjectile.GetShapeNames().empty()) {
+			throw std::runtime_error("Engine projectile must have a BeamEnd marker and no visible geometry");
+		}
+		std::cout << "[OK] Generated and verified " << projectilePath << " (BeamEnd only)\n";
 		return 0;
 	} catch (const std::exception& ex) {
 		std::cerr << "[ERR] Exception: " << ex.what() << "\n";

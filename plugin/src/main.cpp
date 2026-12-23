@@ -29,6 +29,9 @@ namespace
 		case SKSE::MessagingInterface::kDataLoaded:
 			HeatVision::Manager::GetSingleton().OnDataLoaded();
 			break;
+		case SKSE::MessagingInterface::kPreLoadGame:
+			HeatVision::Manager::GetSingleton().OnGameUnloading();
+			break;
 		case SKSE::MessagingInterface::kNewGame:
 		case SKSE::MessagingInterface::kPostLoadGame:
 			HeatVision::Manager::GetSingleton().OnGameLoaded();

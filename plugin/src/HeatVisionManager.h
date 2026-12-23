@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 namespace HeatVision
 {
 	class Manager final :
@@ -12,10 +14,12 @@ namespace HeatVision
 		void InstallHooks();
 		void OnDataLoaded();
 		void OnGameLoaded();
+		void OnGameUnloading();
 		void ApplyRuntimeSpellSettings();
 
 		// Called every frame from hooked BeamProjectile::UpdateImpl
 		void OnBeamUpdate(RE::BeamProjectile* a_projectile);
+		void OnPlayerUpdate(RE::PlayerCharacter& a_player);
 
 		// RE::BSTEventSink<RE::TESDeathEvent>
 		RE::BSEventNotifyControl ProcessEvent(
@@ -35,14 +39,24 @@ namespace HeatVision
 			std::chrono::steady_clock::time_point timestamp{};
 		};
 
+		struct BeamFrame
+		{
+			RE::ObjectRefHandle projectile;
+			RE::NiTransform aim;
+			std::optional<RE::NiPoint3> hit;
+			RE::MagicSystem::CastingSource source;
+			float pulseTime;
+			std::chrono::steady_clock::time_point updated;
+		};
+
 		void EnsureDFAPI();
 		void WireVanillaAudio();
 		void GrantSpellIfNeeded();
 		void UpdateBeamGeometry(
 			RE::NiAVObject& a_visuals,
-			RE::BeamProjectile& a_projectile,
-			RE::PlayerCharacter& a_player,
-			const RE::NiPoint3* a_hit);
+			const RE::NiTransform& a_pose,
+			const BeamFrame& a_frame,
+			bool a_eyeCast);
 		void UpdateBeamVisuals(RE::NiAVObject* a_root, float a_pulseFactor);
 		void TrackBeamImpacts(RE::BeamProjectile* a_projectile, const RE::NiPoint3& a_origin, const RE::NiPoint3& a_end);
 		void TriggerDismember(RE::Actor* a_target, const RE::NiPoint3& a_hitPos, const RE::NiPoint3& a_hitDir, bool a_isCorpseSlice);
@@ -68,6 +82,12 @@ namespace HeatVision
 		bool  _dfAvailable{ false };
 		bool  _dfChecked{ false };
 		bool  _eventsRegistered{ false };
+
+		std::mutex _beamMutex;
+		std::optional<BeamFrame> _beamFrame;
+		RE::NiPointer<RE::NiNode> _beamModel;
+		RE::NiAVObject* _beamVisuals{ nullptr };  // Owned by _beamModel.
+		bool _beamModelUnavailable{ false };
 
 		std::mutex _hitMutex;
 		std::unordered_map<RE::FormID, HitRecord>                             _recentHits;

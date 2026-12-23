@@ -55,6 +55,10 @@ jobs:
           unzip -q "downloaded/${{ inputs.source_artifact }}" -d staging
 
           if [ "${{ inputs.refresh_esp_and_ini }}" = "true" ]; then
+            test -f staging/Meshes/Magic/HeatVisionVR/HeatVisionProjectile.nif || {
+              echo "The current ESP requires HeatVisionProjectile.nif. Use an artifact from a full build of this version."
+              exit 1
+            }
             python3 tools/generate_esp.py -o staging/SkyrimVRHeatVision.esp
             python3 tools/generate_dds.py -o staging/Textures/Magic/HeatVisionVR/HeatVisionBeam.dds
             cp config/HeatVisionVR.ini staging/SKSE/Plugins/HeatVisionVR.ini
@@ -77,6 +81,8 @@ jobs:
               for r in required:
                   assert r in names, f"Missing required entry: {r}"
               esp = z.read("SkyrimVRHeatVision.esp")
+              if b"HeatVisionProjectile.nif\x00" in esp:
+                  assert "Meshes/Magic/HeatVisionVR/HeatVisionProjectile.nif" in names, "Missing invisible projectile mesh"
               # Verify first record inside first GRUP has master byte 0x01
               tes4_size = struct.unpack_from("<I", esp, 4)[0]
               first_rec_off = 24 + tes4_size + 24

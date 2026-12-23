@@ -99,6 +99,7 @@ jobs:
           $required = @(
             "SkyrimVRHeatVision.esp",
             "Meshes/Magic/HeatVisionVR/HeatVisionBeam.nif",
+            "Meshes/Magic/HeatVisionVR/HeatVisionProjectile.nif",
             "Textures/Magic/HeatVisionVR/HeatVisionBeam.dds",
             "SKSE/Plugins/HeatVisionVR.dll",
             "SKSE/Plugins/HeatVisionVR.ini"
@@ -120,6 +121,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: Skyrim VR Heat Vision v${{ steps.ver.outputs.version }}
           prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}
           files: ${{ steps.ver.outputs.zip_name }}
           body_path: ${{ hashFiles(format('.github/release-notes/v{0}.md', steps.ver.outputs.version)) != '' && format('.github/release-notes/v{0}.md', steps.ver.outputs.version) || '' }}

@@ -3,7 +3,7 @@
 
 Creates a 100% standalone, vanilla-safe Skyrim SE/VR ESL plugin containing:
   - PROJ 0x800 (HV_HeatVisionProjectile) : Hitscan Beam projectile pointing to
-      Magic\\HeatVisionVR\\HeatVisionBeam.nif
+      Magic\\HeatVisionVR\\HeatVisionProjectile.nif
   - MGEF 0x801 (HV_HeatVisionEffect)     : Concentration, Aimed, untyped
       DamageHealth magic effect (Resist = None, no Fire keyword so it harms
       fire-immune enemies and lets Dismembering Framework handle deaths)
@@ -108,7 +108,7 @@ def build_proj_record() -> bytes:
     # OBND: 6x int16 (X1, Y1, Z1, X2, Y2, Z2)
     obnd = pack_subrecord(b"OBND", struct.pack("<6h", -8, -8, -8, 8, 8, 8))
     full = pack_subrecord(b"FULL", pack_zstring("Heat Vision Beam"))
-    modl = pack_subrecord(b"MODL", pack_zstring(r"Magic\HeatVisionVR\HeatVisionBeam.nif"))
+    modl = pack_subrecord(b"MODL", pack_zstring(r"Magic\HeatVisionVR\HeatVisionProjectile.nif"))
 
     # PROJ DATA (92 bytes in Skyrim SE/VR; matches RE::BGSProjectileData on disk):
     #   uint16 flags        : 0x0001 (HitScan) | 0x0080 (Supersonic)
