@@ -20,7 +20,6 @@ namespace HeatVision
 		void OnGameUnloading();
 		void ApplyRuntimeSpellSettings();
 
-		void OnImpact(RE::BeamProjectile* a_projectile, RE::TESObjectREFR* a_target, const RE::NiPoint3& a_hit);
 		void QueueBeamUpdate(float a_delta);
 
 		RE::BSEventNotifyControl ProcessEvent(
@@ -64,6 +63,9 @@ namespace HeatVision
 		void UpdateCameraBeam(RE::PlayerCharacter& a_player, float a_delta);
 		void UpdateBeamGeometry(RE::NiAVObject& a_visuals, const RE::NiTransform& a_pose, std::optional<RE::NiPoint3> a_hit);
 		void UpdateBeamVisuals(RE::NiAVObject* a_root, float a_pulseFactor);
+		void FirePulse(RE::Actor& a_player, RE::bhkWorld& a_world, const RE::NiPoint3& a_origin,
+			const RE::NiPoint3& a_direction, const Variant& a_variant);
+		void TrackHit(RE::Actor& a_target, const HitRecord& a_record, bool a_corpse);
 		void TriggerDismember(RE::Actor* a_target, const HitRecord& a_hit, bool a_isCorpseSlice);
 		RE::TESObjectWEAP* ResolveSlicingWeapon() const;
 
@@ -96,6 +98,9 @@ namespace HeatVision
 		RE::NiAVObject* _beamVisuals{ nullptr };  // Owned by _beamModel.
 		bool _beamModelUnavailable{ false };
 		bool _loggedBeamPose{ false };
+		bool _loggedTrace{};
+		bool _loggedDamage{};
+		std::unordered_map<RE::FormID, BeamChannel::Clock::time_point> _lastStagger;
 
 		std::mutex _hitMutex;
 		std::unordered_map<RE::FormID, HitRecord>                             _recentHits;

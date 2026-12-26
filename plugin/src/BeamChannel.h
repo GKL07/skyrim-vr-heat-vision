@@ -8,7 +8,7 @@ namespace HeatVision
 {
 	enum class Mode { off, normal, strong };
 
-	// One paid pulse launches one single-hit spell. Never catch up with a burst
+	// One paid pulse checks for a single hit. Never catch up with a burst
 	// after a pause or hitch, and never derive channel lifetime from a projectile.
 	struct BeamChannel
 	{
@@ -39,7 +39,7 @@ namespace HeatVision
 				return false;
 			}
 			delta = std::min(delta, interval);
-			// Launch on the first frame. Its delta elapsed before activation.
+			// Fire on the first frame. Its delta elapsed before activation.
 			if (elapsed > 0.0f) {
 				untilPulse -= delta;
 			}

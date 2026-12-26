@@ -1,5 +1,6 @@
 #include "HeatVisionManager.h"
 
+#include "BeamCombat.h"
 #include "DismemberingFrameworkAPI.h"
 #include "Settings.h"
 
@@ -10,31 +11,6 @@ namespace HeatVision
 		// Skyrim world scale: ~70 units per meter => 0.70 units per centimeter
 		constexpr float kCmToSkyrim = 0.70f;
 		constexpr float kRibbonLength = 1024.0f;  // Matches the rigid mesh in nifgen.
-
-		// Capture a pulse once, as the engine accepts its collision. Short-lived
-		// hitscan projectiles can finish before the next UpdateImpl.
-		struct BeamImpactHook
-		{
-			static RE::Projectile::ImpactData* thunk(RE::BeamProjectile* projectile, RE::TESObjectREFR* target,
-				const RE::NiPoint3& point, const RE::NiPoint3& velocity, RE::hkpCollidable* body,
-				std::int32_t arg6, std::uint32_t arg7)
-			{
-				auto* impact = func(projectile, target, point, velocity, body, arg6, arg7);
-				if (impact) {
-					Manager::GetSingleton().OnImpact(projectile, target, point);
-				}
-				return impact;
-			}
-
-			static inline REL::Relocation<decltype(thunk)> func;
-
-			static void Install()
-			{
-				REL::Relocation<std::uintptr_t> vtbl{ RE::BeamProjectile::VTABLE[0] };
-				func = vtbl.write_vfunc(REL::Relocate(0xBD, 0xBD, 0xBE), thunk);
-				logger::info("Hooked RE::BeamProjectile::AddImpact (VR/SE/AE)");
-			}
-		};
 
 		struct PlayerUpdateHook
 		{
@@ -141,7 +117,6 @@ namespace HeatVision
 
 	void Manager::InstallHooks()
 	{
-		BeamImpactHook::Install();
 		PlayerUpdateHook::Install();
 	}
 
@@ -229,6 +204,7 @@ namespace HeatVision
 		++_generation;
 		StopBeam();
 		_channel = {};
+		_lastStagger.clear();
 		if (_beamModel && _beamModel->parent) {
 			_beamModel->parent->DetachChild(_beamModel.get());
 		}
@@ -313,10 +289,9 @@ namespace HeatVision
 				StopBeam();
 				return;
 			}
-			{
-				std::scoped_lock lock(_hitMutex);
-				_impact.reset();
-			}
+			_impact.reset();
+			_loggedTrace = false;
+			_loggedDamage = false;
 			_beamActive = true;
 			logger::info("Heat Vision toggled on: {}.", a_mode == Mode::strong ? "Overdrive" : "normal");
 		});
@@ -398,21 +373,16 @@ namespace HeatVision
 			return;
 		}
 		if (fire) {
+			auto* world = a_player.GetParentCell()->GetbhkWorld();
+			if (!world) {
+				logger::warn("No physics world for Heat Vision pulse.");
+				StopBeam();
+				return;
+			}
 			values->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, stamina, -rate * BeamChannel::interval);
 			a_player.UpdateRegenDelay(stamina, std::max(0.5f, a_player.GetRegenDelay(stamina)));
 
-			// Positive Skyrim pitch points down. Launch from the HMD, independent of
-			// VRIK's hand/caster state. Only one projectile deals damage for both eyes.
-			const RE::Projectile::ProjectileRot angles{
-				std::atan2(-forward.z, std::hypot(forward.x, forward.y)), std::atan2(forward.x, forward.y)
-			};
-			RE::Projectile::LaunchData launch(variant.projectile, &a_player, pose.translate, angles);
-			launch.spell = variant.pulse;
-			launch.castingSource = RE::MagicSystem::CastingSource::kInstant;
-			launch.useOrigin = true;
-			launch.autoAim = false;
-			RE::ProjectileHandle handle;
-			RE::Projectile::Launch(&handle, launch);
+			FirePulse(a_player, *world, pose.translate, forward / forward.Length(), variant);
 
 			if (cfg.copyVanillaSounds && _loopSound && _sound.soundID == RE::BSSoundHandle::kInvalidID) {
 				if (auto* audio = RE::BSAudioManager::GetSingleton(); audio && audio->GetSoundHandle(_sound, _loopSound)) {
@@ -425,13 +395,8 @@ namespace HeatVision
 			}
 		}
 
-		std::optional<RE::NiPoint3> hit;
-		{
-			std::scoped_lock lock(_hitMutex);
-			if (BeamChannel::Clock::now() - _impactTime < std::chrono::milliseconds(130)) {
-				hit = _impact;
-			}
-		}
+		const auto hit = BeamChannel::Clock::now() - _impactTime < std::chrono::milliseconds(130) ?
+			_impact : std::nullopt;
 		const auto* spellOrigin = vrNodes ? vrNodes->SpellOrigin.get() : nullptr;
 		auto* spellParent = spellOrigin ? spellOrigin->parent : nullptr;
 		const auto* cell = a_player.GetParentCell();
@@ -569,29 +534,68 @@ namespace HeatVision
 		}
 	}
 
-	void Manager::OnImpact(RE::BeamProjectile* a_projectile, RE::TESObjectREFR* a_target, const RE::NiPoint3& a_hit)
+	void Manager::FirePulse(RE::Actor& a_player, RE::bhkWorld& a_world, const RE::NiPoint3& a_origin,
+		const RE::NiPoint3& a_direction, const Variant& a_variant)
 	{
-		auto* base = a_projectile->GetProjectileBase();
-		if (!base || (base != _normal.projectile && base != _strong.projectile) || !std::isfinite(a_hit.SqrLength())) {
+		const auto result = Combat::Trace(a_player, a_world, a_origin, a_direction, a_variant.projectile->data.range);
+		_impact.reset();
+		if (!_loggedTrace) {
+			logger::info("Heat Vision headset trace: {}.", result ? "collision" : "clear");
+			_loggedTrace = true;
+		}
+		if (!result) {
 			return;
 		}
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (!player || a_projectile->GetProjectileRuntimeData().shooter.get().get() != player) {
-			return;
-		}
+
 		const auto now = BeamChannel::Clock::now();
-		const auto& cfg = Settings::GetSingleton();
-		auto* actor = a_target ? a_target->As<RE::Actor>() : nullptr;
-		const bool corpse = actor && actor->IsDead();
-		const auto dir = NormalizeOr(a_hit - a_projectile->GetPosition(), { 0.0f, 1.0f, 0.0f });
-		const HitRecord record{ a_hit, dir, base == _strong.projectile, now };
-		std::scoped_lock lock(_hitMutex);
-		_impact = a_hit;
+		_impact = result->point;
 		_impactTime = now;
-		if (!_dfAvailable || !cfg.enableDismemberment || !actor || actor == player) {
+		RE::NiPointer<RE::Actor> actor{ result->actor };
+		if (!actor || actor.get() == &a_player || actor->IsInKillMove() || actor->IsGhost()) {
 			return;
 		}
+		const bool corpse = actor->IsDead();
+		if (!corpse && actor->IsInvulnerable()) {
+			return;
+		}
+
+		const float damage = a_variant.pulse->effects.front()->effectItem.magnitude;
+		const float force = a_variant.projectile->data.force;
 		const auto fid = actor->GetFormID();
+		const auto last = _lastStagger.find(fid);
+		const bool stagger = !corpse && force > 0.0f && (last == _lastStagger.end() ||
+			now - last->second >= std::chrono::milliseconds(900));
+		if (stagger) {
+			_lastStagger[fid] = now;
+		}
+		Combat::Push(a_player, *result, a_direction, force, stagger);
+		if (!corpse && damage <= 0.0f) {
+			return;
+		}
+		// DoDamage can synchronously send TESDeathEvent. Cache the exact hit
+		// first, and never hold _hitMutex while calling into the damage system.
+		TrackHit(*actor, HitRecord{ result->point, a_direction, _channel.mode == Mode::strong, now }, corpse);
+		if (!corpse) {
+			auto* values = actor->AsActorValueOwner();
+			const float before = !_loggedDamage ? values->GetActorValue(RE::ActorValue::kHealth) : 0.0f;
+			actor->DoDamage(damage, &a_player, false);
+			if (!_loggedDamage) {
+				logger::info("Heat Vision actor {:08X}: pulse {}, health {} -> {}, force {}.",
+					fid, damage, before, values->GetActorValue(RE::ActorValue::kHealth), force);
+				_loggedDamage = true;
+			}
+		}
+	}
+
+	void Manager::TrackHit(RE::Actor& a_target, const HitRecord& record, bool corpse)
+	{
+		const auto& cfg = Settings::GetSingleton();
+		if (!_dfAvailable || !cfg.enableDismemberment) {
+			return;
+		}
+		const auto fid = a_target.GetFormID();
+		const auto now = record.timestamp;
+		std::scoped_lock lock(_hitMutex);
 		if (!corpse) {
 			_recentHits[fid] = record;
 		} else if (cfg.allowCorpseSlicing &&
