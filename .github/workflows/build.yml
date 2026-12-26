@@ -101,6 +101,7 @@ jobs:
             "Meshes/Magic/HeatVisionVR/HeatVisionBeam.nif",
             "Meshes/Magic/HeatVisionVR/HeatVisionProjectile.nif",
             "Textures/Magic/HeatVisionVR/HeatVisionBeam.dds",
+            "Textures/Magic/HeatVisionVR/HeatVisionMist.dds",
             "SKSE/Plugins/HeatVisionVR.dll",
             "SKSE/Plugins/HeatVisionVR.ini"
           )

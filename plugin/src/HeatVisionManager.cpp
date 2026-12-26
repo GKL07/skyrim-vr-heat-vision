@@ -9,18 +9,21 @@ namespace HeatVision
 	{
 		// Skyrim world scale: ~70 units per meter => 0.70 units per centimeter
 		constexpr float kCmToSkyrim = 0.70f;
-		constexpr auto kCastVisualHold = std::chrono::milliseconds(225);
-		constexpr auto kCastMatchWindow = std::chrono::seconds(1);
 		constexpr float kRibbonLength = 1024.0f;  // Matches the rigid mesh in nifgen.
 
-		struct BeamUpdateHook
+		// Capture a pulse once, as the engine accepts its collision. Short-lived
+		// hitscan projectiles can finish before the next UpdateImpl.
+		struct BeamImpactHook
 		{
-			static void thunk(RE::BeamProjectile* a_projectile, float a_delta)
+			static RE::Projectile::ImpactData* thunk(RE::BeamProjectile* projectile, RE::TESObjectREFR* target,
+				const RE::NiPoint3& point, const RE::NiPoint3& velocity, RE::hkpCollidable* body,
+				std::int32_t arg6, std::uint32_t arg7)
 			{
-				func(a_projectile, a_delta);
-				if (a_projectile) {
-					Manager::GetSingleton().OnBeamUpdate(a_projectile);
+				auto* impact = func(projectile, target, point, velocity, body, arg6, arg7);
+				if (impact) {
+					Manager::GetSingleton().OnImpact(projectile, target, point);
 				}
+				return impact;
 			}
 
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -28,9 +31,8 @@ namespace HeatVision
 			static void Install()
 			{
 				REL::Relocation<std::uintptr_t> vtbl{ RE::BeamProjectile::VTABLE[0] };
-				// Projectile::UpdateImpl vtable slot: 0xAB on SE/AE, 0xAC on VR
-				func = vtbl.write_vfunc(REL::Relocate(0xAB, 0xAB, 0xAC), thunk);
-				logger::info("Hooked RE::BeamProjectile::UpdateImpl (VR/SE/AE)");
+				func = vtbl.write_vfunc(REL::Relocate(0xBD, 0xBD, 0xBE), thunk);
+				logger::info("Hooked RE::BeamProjectile::AddImpact (VR/SE/AE)");
 			}
 		};
 
@@ -39,7 +41,7 @@ namespace HeatVision
 			static void thunk(RE::PlayerCharacter* a_player, float a_delta)
 			{
 				func(a_player, a_delta);
-				Manager::GetSingleton().QueueBeamUpdate();
+				Manager::GetSingleton().QueueBeamUpdate(a_delta);
 			}
 
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -100,7 +102,8 @@ namespace HeatVision
 			float           a_g,
 			float           a_b,
 			float           a_a,
-			float           a_scale)
+			float           a_scale,
+			float           a_scroll = 0.0f)
 		{
 			if (!a_root) {
 				return;
@@ -121,6 +124,11 @@ namespace HeatVision
 				mat->baseColor.blue = a_b;
 				mat->baseColor.alpha = a_a;
 				mat->baseColorScale = a_scale;
+				if (a_scroll != 0.0f) {
+					for (auto& offset : mat->texCoordOffset) {
+						offset.y = std::fmod(a_scroll, 1.0f);
+					}
+				}
 			}
 		}
 	}
@@ -133,7 +141,7 @@ namespace HeatVision
 
 	void Manager::InstallHooks()
 	{
-		BeamUpdateHook::Install();
+		BeamImpactHook::Install();
 		PlayerUpdateHook::Install();
 	}
 
@@ -145,28 +153,53 @@ namespace HeatVision
 			return;
 		}
 
-		_proj = dh->LookupForm<RE::BGSProjectile>(kLocalProjID, kPluginName);
-		_mgef = dh->LookupForm<RE::EffectSetting>(kLocalMgefID, kPluginName);
-		_spell = dh->LookupForm<RE::SpellItem>(kLocalSpelID, kPluginName);
-
-		if (!_proj || !_mgef || !_spell) {
-			logger::error(
-				"Failed to resolve forms from {} (proj={}, mgef={}, spell={}). Make sure the ESL plugin is enabled!",
-				kPluginName, _proj != nullptr, _mgef != nullptr, _spell != nullptr);
+		const auto resolve = [&](RE::FormID toggle, RE::FormID pulse, RE::FormID projectile) {
+			return Variant{ dh->LookupForm<RE::SpellItem>(toggle, kPluginName),
+				dh->LookupForm<RE::SpellItem>(pulse, kPluginName),
+				dh->LookupForm<RE::BGSProjectile>(projectile, kPluginName) };
+		};
+		_normal = resolve(0x802, 0x806, 0x800);
+		_strong = resolve(0x803, 0x809, 0x807);
+		const auto valid = [](const Variant& v) {
+			return v.toggle && v.pulse && v.projectile &&
+			       !v.toggle->effects.empty() && v.toggle->effects.front() && v.toggle->effects.front()->baseEffect &&
+			       !v.pulse->effects.empty() && v.pulse->effects.front() && v.pulse->effects.front()->baseEffect &&
+			       v.pulse->effects.front()->baseEffect->data.projectileBase == v.projectile;
+		};
+		if (!valid(_normal) || !valid(_strong)) {
+			_normal = _strong = {};
+			logger::error("Missing Heat Vision toggle or pulse forms. Install the matching ESP and DLL.");
 			return;
 		}
 
-		logger::info(
-			"Resolved Heat Vision forms: PROJ={:08X}, MGEF={:08X}, SPEL={:08X}",
-			_proj->GetFormID(), _mgef->GetFormID(), _spell->GetFormID());
-
-		WireVanillaAudio();
+		if (auto* storm = RE::TESForm::LookupByID<RE::SpellItem>(kVanillaLightningStormSpel)) {
+			for (const auto* effect : storm->effects) {
+				auto* base = effect ? effect->baseEffect : nullptr;
+				auto* proj = base ? base->data.projectileBase : nullptr;
+				if (!proj || !proj->IsBeam()) {
+					continue;
+				}
+				if (std::isfinite(proj->data.force) && proj->data.force > 0.0f) {
+					_stormForce = proj->data.force;
+				} else {
+					logger::warn("Lightning Storm has no positive force. Using reference force 8.");
+				}
+				_loopSound = proj->data.activeSoundLoop;
+				for (const auto& entry : base->effectSounds) {
+					if (!_loopSound && entry.id == RE::MagicSystem::SoundID::kCastLoop) {
+						_loopSound = entry.sound;
+					}
+				}
+				break;
+			}
+		}
 		ApplyRuntimeSpellSettings();
 
 		if (!_eventsRegistered) {
 			if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
 				events->AddEventSink<RE::TESDeathEvent>(this);
 				events->AddEventSink<RE::TESSpellCastEvent>(this);
+				events->AddEventSink<RE::TESMagicEffectApplyEvent>(this);
 			}
 			if (auto* ui = RE::UI::GetSingleton()) {
 				ui->AddEventSink<RE::MenuOpenCloseEvent>(this);
@@ -193,12 +226,9 @@ namespace HeatVision
 
 	void Manager::OnGameUnloading()
 	{
-		{
-			std::scoped_lock lock(_beamMutex);
-			_beamFrame.reset();
-			_lastPlayerCast = {};
-			_beamActive = false;
-		}
+		++_generation;
+		StopBeam();
+		_channel = {};
 		if (_beamModel && _beamModel->parent) {
 			_beamModel->parent->DetachChild(_beamModel.get());
 		}
@@ -224,64 +254,35 @@ namespace HeatVision
 		}
 	}
 
-	void Manager::WireVanillaAudio()
-	{
-		if (!Settings::GetSingleton().copyVanillaSounds || !_proj || !_mgef) {
-			return;
-		}
-		auto* lightningStorm = RE::TESForm::LookupByID<RE::SpellItem>(kVanillaLightningStormSpel);
-		if (!lightningStorm || lightningStorm->effects.empty()) {
-			return;
-		}
-		auto* lsEffect = lightningStorm->effects.front();
-		auto* lsMgef = lsEffect ? lsEffect->baseEffect : nullptr;
-		if (!lsMgef) {
-			return;
-		}
-
-		// Copy beam active loop sound from vanilla Lightning Storm projectile
-		if (auto* lsProj = lsMgef->data.projectileBase) {
-			if (!_proj->data.activeSoundLoop && lsProj->data.activeSoundLoop) {
-				_proj->data.activeSoundLoop = lsProj->data.activeSoundLoop;
-			}
-		}
-
-		// Copy MGEF sound entries if our effect currently has none
-		if (_mgef->effectSounds.empty() && !lsMgef->effectSounds.empty()) {
-			_mgef->effectSounds = lsMgef->effectSounds;
-		}
-		logger::info("Wired vanilla Lightning Storm audio onto Heat Vision.");
-	}
-
 	void Manager::ApplyRuntimeSpellSettings()
 	{
-		if (!_proj || !_mgef || !_spell) {
+		if (!_normal.toggle || !_strong.toggle) {
 			return;
 		}
 		const auto& cfg = Settings::GetSingleton();
-
-		_proj->data.range = cfg.range;
-		_spell->data.range = cfg.range;
-		_spell->data.costOverride = static_cast<std::int32_t>(std::lround(cfg.magickaCostPerSecond));
-		_spell->data.flags.set(RE::SpellItem::SpellFlag::kCostOverride);
-
-		if (!_spell->effects.empty() && _spell->effects.front()) {
-			_spell->effects.front()->effectItem.magnitude = cfg.damagePerSecond;
-		}
+		const auto tune = [&](const Variant& variant, float dps, float force) {
+			variant.projectile->data.range = cfg.range;
+			variant.projectile->data.force = force;
+			variant.pulse->data.range = cfg.range;
+			variant.pulse->effects.front()->effectItem.magnitude = dps * BeamChannel::interval;
+		};
+		tune(_normal, cfg.damagePerSecond, cfg.impactForce);
+		tune(_strong, cfg.strongDamagePerSecond, _stormForce * cfg.strongForceFraction);
+		logger::info("Heat Vision / Overdrive projectile forces: {} / {} (Storm reference {}).",
+			_normal.projectile->data.force, _strong.projectile->data.force, _stormForce);
 	}
 
 	void Manager::GrantSpellIfNeeded()
 	{
-		if (!_spell || !Settings::GetSingleton().autoGrantOnSpawn) {
-			return;
-		}
 		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (!player) {
+		if (!player || !Settings::GetSingleton().autoGrantOnSpawn) {
 			return;
 		}
-		if (!player->HasSpell(_spell)) {
-			player->AddSpell(_spell);
-			logger::info("Granted 'Heat Vision' spell to player on spawn.");
+		for (auto* spell : { _normal.toggle, _strong.toggle }) {
+			if (spell && !player->HasSpell(spell)) {
+				player->AddSpell(spell);
+				logger::info("Granted {}.", spell->GetName());
+			}
 		}
 	}
 
@@ -301,84 +302,136 @@ namespace HeatVision
 		return RE::TESForm::LookupByID<RE::TESObjectWEAP>(fid);
 	}
 
-	void Manager::OnBeamUpdate(RE::BeamProjectile* a_projectile)
+	void Manager::QueueToggle(Mode a_mode)
 	{
-		if (!_proj || a_projectile->GetProjectileBase() != _proj) {
-			return;
-		}
-
-		auto& runtime = a_projectile->GetProjectileRuntimeData();
-		const auto shooter = runtime.shooter.get();
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (!player || (shooter && shooter.get() != player)) {
-			return;
-		}
-
-		std::optional<RE::NiPoint3> hit;
-		for (const auto* impact : runtime.impacts) {
-			if (impact && std::isfinite(impact->desiredTargetLoc.Length())) {
-				hit = impact->desiredTargetLoc;
-				break;
-			}
-		}
-
-		const auto origin = a_projectile->GetPosition();
-		const auto now = std::chrono::steady_clock::now();
-		{
-			std::scoped_lock lock(_beamMutex);
-			// An instant cast may have already dropped its shooter handle by this update.
-			if (!shooter && now - _lastPlayerCast > kCastMatchWindow) {
+		const auto now = BeamChannel::Clock::now();
+		SKSE::GetTaskInterface()->AddTask([this, a_mode, now, generation = _generation.load()] {
+			if (generation != _generation || !_channel.Toggle(a_mode, now)) {
 				return;
 			}
-			RE::NiTransform aim;
-			if (auto* root = a_projectile->Get3D()) {
-				aim.rotate = root->world.rotate;
+			if (_channel.mode == Mode::off) {
+				StopBeam();
+				return;
 			}
-			if (runtime.linearVelocity.SqrLength() > 1e-4f) {
-				aim.rotate = BuildBeamBasis(runtime.linearVelocity, GetColumn(aim.rotate, 2));
+			{
+				std::scoped_lock lock(_hitMutex);
+				_impact.reset();
 			}
-			aim.translate = origin;
-			_beamFrame = BeamFrame{ aim, hit, runtime.castingSource, runtime.livingTime, now };
 			_beamActive = true;
-		}
-
-		TrackBeamImpacts(a_projectile, origin, hit.value_or(origin + runtime.linearVelocity));
-		QueueBeamUpdate();
+			logger::info("Heat Vision toggled on: {}.", a_mode == Mode::strong ? "Overdrive" : "normal");
+		});
 	}
 
-	void Manager::QueueBeamUpdate()
+	void Manager::StopBeam()
+	{
+		if (_beamActive.exchange(false)) {
+			logger::info("Heat Vision off.");
+		}
+		_channel.mode = Mode::off;
+		if (_beamVisuals) {
+			_beamVisuals->SetAppCulled(true);
+		}
+		if (_sound.soundID != RE::BSSoundHandle::kInvalidID) {
+			_sound.Stop();
+			_sound = RE::BSSoundHandle{};
+		}
+	}
+
+	void Manager::QueueBeamUpdate(float a_delta)
 	{
 		if (!_beamActive || _beamTaskQueued.exchange(true)) {
 			return;
 		}
-		SKSE::GetTaskInterface()->AddTask([] {
-			auto& manager = Manager::GetSingleton();
-			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-				manager.UpdateCameraBeam(*player);
+		SKSE::GetTaskInterface()->AddTask([this, a_delta, generation = _generation.load()] {
+			_beamTaskQueued = false;
+			if (generation == _generation && _beamActive) {
+				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+					UpdateCameraBeam(*player, a_delta);
+				} else {
+					StopBeam();
+				}
 			}
-			manager._beamTaskQueued = false;
 		});
 	}
 
-	void Manager::UpdateCameraBeam(RE::PlayerCharacter& a_player)
+	void Manager::UpdateCameraBeam(RE::PlayerCharacter& a_player, float a_delta)
 	{
-		std::optional<BeamFrame> frame;
-		{
-			std::scoped_lock lock(_beamMutex);
-			const auto now = std::chrono::steady_clock::now();
-			if (_beamFrame && now - _beamFrame->updated <= kCastVisualHold) {
-				frame = _beamFrame;
-			} else if (now - _lastPlayerCast <= kCastVisualHold) {
-				frame.emplace();
-				frame->source = RE::MagicSystem::CastingSource::kInstant;
-				frame->updated = _lastPlayerCast;
-			} else {
-				_beamFrame.reset();
-				_beamActive = false;
-			}
+		auto* values = a_player.AsActorValueOwner();
+		if (!values || a_player.IsDead() || !a_player.GetParentCell()) {
+			StopBeam();
+			return;
+		}
+		if (auto* ui = RE::UI::GetSingleton(); ui && ui->GameIsPaused()) {
+			return;
 		}
 
 		const auto* vrNodes = a_player.GetVRNodeData();
+		const auto* hmd = vrNodes ? vrNodes->HmdNode.get() : nullptr;
+		auto* camera = RE::PlayerCamera::GetSingleton();
+		auto* cameraRoot = camera ? camera->cameraRoot.get() : nullptr;
+		RE::NiTransform pose;
+		if (hmd) {
+			pose = hmd->world;
+		} else if (cameraRoot) {
+			pose = cameraRoot->world;
+		} else {
+			StopBeam();
+			return;
+		}
+		pose.scale = 1.0f;
+		const auto forward = GetColumn(pose.rotate, 1);
+		if (!std::isfinite(pose.translate.SqrLength()) || !std::isfinite(forward.SqrLength()) ||
+			forward.SqrLength() < 1e-4f) {
+			StopBeam();
+			return;
+		}
+
+		const auto& cfg = Settings::GetSingleton();
+		const bool strong = _channel.mode == Mode::strong;
+		const auto& variant = strong ? _strong : _normal;
+		const float rate = strong ? cfg.strongStaminaPerSecond : cfg.staminaPerSecond;
+		constexpr auto stamina = RE::ActorValue::kStamina;
+		const bool fire = _channel.Advance(a_delta, values->GetActorValue(stamina), rate);
+		if (_channel.mode == Mode::off) {
+			logger::info("Heat Vision ran out of stamina.");
+			StopBeam();
+			return;
+		}
+		if (fire) {
+			values->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, stamina, -rate * BeamChannel::interval);
+			a_player.UpdateRegenDelay(stamina, std::max(0.5f, a_player.GetRegenDelay(stamina)));
+
+			// Positive Skyrim pitch points down. Launch from the HMD, independent of
+			// VRIK's hand/caster state. Only one projectile deals damage for both eyes.
+			const RE::Projectile::ProjectileRot angles{
+				std::atan2(-forward.z, std::hypot(forward.x, forward.y)), std::atan2(forward.x, forward.y)
+			};
+			RE::Projectile::LaunchData launch(variant.projectile, &a_player, pose.translate, angles);
+			launch.spell = variant.pulse;
+			launch.castingSource = RE::MagicSystem::CastingSource::kInstant;
+			launch.useOrigin = true;
+			launch.autoAim = false;
+			RE::ProjectileHandle handle;
+			RE::Projectile::Launch(&handle, launch);
+
+			if (cfg.copyVanillaSounds && _loopSound && _sound.soundID == RE::BSSoundHandle::kInvalidID) {
+				if (auto* audio = RE::BSAudioManager::GetSingleton(); audio && audio->GetSoundHandle(_sound, _loopSound)) {
+					_sound.SetPosition(pose.translate);
+					if (auto* root = a_player.Get3D()) {
+						_sound.SetObjectToFollow(root);
+					}
+					_sound.Play();
+				}
+			}
+		}
+
+		std::optional<RE::NiPoint3> hit;
+		{
+			std::scoped_lock lock(_hitMutex);
+			if (BeamChannel::Clock::now() - _impactTime < std::chrono::milliseconds(130)) {
+				hit = _impact;
+			}
+		}
 		const auto* spellOrigin = vrNodes ? vrNodes->SpellOrigin.get() : nullptr;
 		auto* spellParent = spellOrigin ? spellOrigin->parent : nullptr;
 		const auto* cell = a_player.GetParentCell();
@@ -387,39 +440,11 @@ namespace HeatVision
 		if (!scene) {
 			scene = RE::Main::WorldRootNode();
 		}
-		if (!frame || !scene || scene->world.scale <= 1e-4f) {
+		if (!scene || scene->world.scale <= 1e-4f) {
 			if (_beamVisuals) {
 				_beamVisuals->SetAppCulled(true);
 			}
 			return;
-		}
-
-		const bool isVR = REL::Module::IsVR();
-		const auto* hmd = vrNodes ? vrNodes->HmdNode.get() : nullptr;
-		auto* camera = RE::PlayerCamera::GetSingleton();
-		const auto* cameraRoot = camera ? camera->cameraRoot.get() : nullptr;
-		RE::NiTransform pose = frame->aim;
-		if (isVR || frame->source == RE::MagicSystem::CastingSource::kInstant) {
-			if (hmd) {
-				pose = hmd->world;
-			} else if (cameraRoot) {
-				pose = cameraRoot->world;
-			} else {
-				RE::NiPoint3 forward;
-				static_cast<RE::Actor&>(a_player).GetEyeVector(pose.translate, forward, true);
-				pose.rotate = BuildBeamBasis(forward, RE::NiPoint3{ 0.0f, 0.0f, 1.0f });
-			}
-		}
-		pose.scale = 1.0f;
-		bool eyeCast = isVR || (frame->source != RE::MagicSystem::CastingSource::kLeftHand &&
-		                       frame->source != RE::MagicSystem::CastingSource::kRightHand);
-		if (!isVR && cameraRoot) {
-			const auto distance = pose.translate.GetDistance(cameraRoot->world.translate);
-			const auto radius = Settings::GetSingleton().headCastDetectRadiusCm * kCmToSkyrim;
-			eyeCast = eyeCast || distance <= radius * 0.5f;
-			if (eyeCast && distance <= radius) {
-				pose.translate = cameraRoot->world.translate;
-			}
 		}
 
 		if (!_beamModel) {
@@ -463,13 +488,13 @@ namespace HeatVision
 		if (!_loggedBeamPose) {
 			const auto* branch = spellParent ? "VR spell" : (cellData ? "loaded cell" : "world");
 			logger::info("Rendering Heat Vision using the {} pose in the {} scene.",
-				hmd ? "player HMD" : (isVR ? "VR camera fallback" : "player cast"), branch);
+				hmd ? "player HMD" : "camera fallback", branch);
 			_loggedBeamPose = true;
 		}
 
 		// Keep the mesh in the rendered world, with its entire root following the casting pose.
 		_beamModel->local = scene->world.Invert() * pose;
-		UpdateBeamGeometry(*_beamVisuals, pose, *frame, eyeCast);
+		UpdateBeamGeometry(*_beamVisuals, pose, hit);
 		RE::NiUpdateData update{};
 		_beamModel->Update(update);
 	}
@@ -477,22 +502,22 @@ namespace HeatVision
 	void Manager::UpdateBeamGeometry(
 		RE::NiAVObject& a_visuals,
 		const RE::NiTransform& a_pose,
-		const BeamFrame& a_frame,
-		bool a_eyeCast)
+		std::optional<RE::NiPoint3> a_hit)
 	{
 		const auto& cfg = Settings::GetSingleton();
-		const float halfSpacing = (a_eyeCast ? cfg.eyeSpacingCm : cfg.handSpacingCm) * kCmToSkyrim * 0.5f;
-		const float forwardOffset = (a_eyeCast ? cfg.eyeForwardOffsetCm : cfg.handForwardOffsetCm) * kCmToSkyrim;
-		const float verticalOffset = a_eyeCast ? cfg.eyeVerticalOffsetCm * kCmToSkyrim : 0.0f;
-		const float thickness = a_eyeCast ? cfg.eyeBeamThickness : cfg.handBeamThickness;
+		const float halfSpacing = cfg.eyeSpacingCm * kCmToSkyrim * 0.5f;
+		const float forwardOffset = cfg.eyeForwardOffsetCm * kCmToSkyrim;
+		const float verticalOffset = cfg.eyeVerticalOffsetCm * kCmToSkyrim;
+		const float thickness = cfg.eyeBeamThickness * (_channel.mode == Mode::strong ? cfg.strongThickness : 1.0f);
 		const RE::NiPoint3 center{ 0.0f, forwardOffset, verticalOffset };
 		const RE::NiPoint3 separation{ halfSpacing, 0.0f, 0.0f };
 		const RE::NiPoint3 up{ 0.0f, 0.0f, 1.0f };
 
 		const RE::NiPoint3 forwardEnd{ 0.0f, cfg.range, verticalOffset };
 		const auto toLocal = a_pose.Invert();
-		const auto hit = a_frame.hit ? toLocal * *a_frame.hit : forwardEnd;
-		const bool hitAhead = a_frame.hit && hit.y > center.y;
+		const auto hit = a_hit ? toLocal * *a_hit : forwardEnd;
+		// Discard the previous pulse's impact when the headset turns away.
+		const bool hitAhead = a_hit && hit.y > center.y && std::hypot(hit.x, hit.z) < 0.03f * hit.y + 2.0f;
 		const auto end = hitAhead ? hit : forwardEnd;
 
 		const auto placeBeam = [&](const char* name, const RE::NiPoint3& start, const RE::NiPoint3& finish) {
@@ -516,7 +541,7 @@ namespace HeatVision
 		placeBeam("LeftBeam", center - separation, hitAhead ? end : end - separation);
 		placeBeam("RightBeam", center + separation, hitAhead ? end : end + separation);
 
-		const float pulse = 1.0f + cfg.pulseAmount * std::sin(a_frame.pulseTime * cfg.pulseSpeed);
+		const float pulse = 1.0f + cfg.pulseAmount * std::sin(_channel.elapsed * cfg.pulseSpeed);
 		UpdateBeamVisuals(&a_visuals, pulse);
 		a_visuals.SetAppCulled(false);
 	}
@@ -531,65 +556,58 @@ namespace HeatVision
 		ApplyColorToShape(a_root, "RightBeamCore", cfg.coreRed, cfg.coreGreen, cfg.coreBlue, cfg.coreAlpha, coreScale);
 		ApplyColorToShape(a_root, "LeftBeamGlow", cfg.glowRed, cfg.glowGreen, cfg.glowBlue, cfg.glowAlpha, glowScale);
 		ApplyColorToShape(a_root, "RightBeamGlow", cfg.glowRed, cfg.glowGreen, cfg.glowBlue, cfg.glowAlpha, glowScale);
+		const bool mist = _channel.mode == Mode::strong && cfg.mistAlpha > 0.0f;
+		for (const auto* name : { "LeftBeamMist", "RightBeamMist" }) {
+			if (auto* layer = a_root->GetObjectByName(RE::BSFixedString(name))) {
+				layer->SetAppCulled(!mist);
+				if (mist) {
+					const float speed = name[0] == 'L' ? 0.34f : 0.41f;
+					ApplyColorToShape(a_root, name, 1.0f, 0.095f, 0.055f, cfg.mistAlpha,
+						1.4f * a_pulseFactor, -_channel.elapsed * speed);
+				}
+			}
+		}
 	}
 
-	void Manager::TrackBeamImpacts(
-		RE::BeamProjectile* a_projectile,
-		const RE::NiPoint3& a_origin,
-		const RE::NiPoint3& a_end)
+	void Manager::OnImpact(RE::BeamProjectile* a_projectile, RE::TESObjectREFR* a_target, const RE::NiPoint3& a_hit)
 	{
-		const auto& cfg = Settings::GetSingleton();
-		if (!cfg.enableDismemberment) {
+		auto* base = a_projectile->GetProjectileBase();
+		if (!base || (base != _normal.projectile && base != _strong.projectile) || !std::isfinite(a_hit.SqrLength())) {
 			return;
 		}
-
-		auto&       runtime = a_projectile->GetProjectileRuntimeData();
-		const auto  now = std::chrono::steady_clock::now();
-		const auto* player = RE::PlayerCharacter::GetSingleton();
-		const auto  beamDir = NormalizeOr(a_end - a_origin, RE::NiPoint3{ 0.0f, 1.0f, 0.0f });
-
-		for (auto* impact : runtime.impacts) {
-			if (!impact) {
-				continue;
-			}
-			auto  refPtr = impact->collidee.get();
-			auto* actor = refPtr ? refPtr->As<RE::Actor>() : nullptr;
-			if (!actor || actor == player) {
-				continue;
-			}
-
-			const RE::NiPoint3 hitPos = impact->desiredTargetLoc;
-			const RE::FormID   fid = actor->GetFormID();
-
-			{
-				std::scoped_lock lock(_hitMutex);
-				_recentHits[fid] = HitRecord{ hitPos, beamDir, now };
-			}
-
-			// Optional corpse slicing when sweeping Heat Vision across an already-dead body
-			if (actor->IsDead() && cfg.allowCorpseSlicing && _dfAvailable) {
-				bool shouldSlice = false;
-				{
-					std::scoped_lock lock(_hitMutex);
-					auto             it = _corpseCooldowns.find(fid);
-					if (it == _corpseCooldowns.end() ||
-						std::chrono::duration<float>(now - it->second).count() >= cfg.corpseSliceCooldownSec) {
-						_corpseCooldowns[fid] = now;
-						shouldSlice = true;
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player || a_projectile->GetProjectileRuntimeData().shooter.get().get() != player) {
+			return;
+		}
+		const auto now = BeamChannel::Clock::now();
+		const auto& cfg = Settings::GetSingleton();
+		auto* actor = a_target ? a_target->As<RE::Actor>() : nullptr;
+		const bool corpse = actor && actor->IsDead();
+		const auto dir = NormalizeOr(a_hit - a_projectile->GetPosition(), { 0.0f, 1.0f, 0.0f });
+		const HitRecord record{ a_hit, dir, base == _strong.projectile, now };
+		std::scoped_lock lock(_hitMutex);
+		_impact = a_hit;
+		_impactTime = now;
+		if (!_dfAvailable || !cfg.enableDismemberment || !actor || actor == player) {
+			return;
+		}
+		const auto fid = actor->GetFormID();
+		if (!corpse) {
+			_recentHits[fid] = record;
+		} else if (cfg.allowCorpseSlicing &&
+			std::chrono::duration<float>(now - _corpseCooldowns[fid]).count() >= cfg.corpseSliceCooldownSec) {
+			_corpseCooldowns[fid] = now;
+			SKSE::GetTaskInterface()->AddTask([this, fid, record, generation = _generation.load()] {
+				if (generation == _generation) {
+					if (auto* target = RE::TESForm::LookupByID<RE::Actor>(fid); target && target->IsDead()) {
+						TriggerDismember(target, record, true);
 					}
 				}
-				if (shouldSlice) {
-					TriggerDismember(actor, hitPos, beamDir, true);
-				}
-			}
+			});
 		}
 	}
 
-	void Manager::TriggerDismember(
-		RE::Actor*          a_target,
-		const RE::NiPoint3& a_hitPos,
-		const RE::NiPoint3& a_hitDir,
-		bool                a_isCorpseSlice)
+	void Manager::TriggerDismember(RE::Actor* a_target, const HitRecord& a_hit, bool a_isCorpseSlice)
 	{
 		if (!a_target || !_dfAvailable || !DismemberingFrameworkAPI::g_API) {
 			return;
@@ -607,13 +625,36 @@ namespace HeatVision
 		hitData.target = a_target->GetHandle();
 		hitData.aggressor = player ? player->GetHandle() : RE::ActorHandle();
 		hitData.weapon = slicingWeapon;
-		hitData.hitPosition = a_hitPos;
-		hitData.hitDirection = a_hitDir;
+		hitData.hitPosition = a_hit.hitPosition;
+		hitData.hitDirection = a_hit.hitDirection;
+
+		// Move a surface hit closer to its nearest joint. DF still selects the
+		// supported cut and applies the user's weapon/actor rules.
+		float closest = cfg.sliceAssistRadius;
+		if (closest > 0.0f) {
+			if (auto* root = a_target->Get3D()) {
+				for (const char* name : { "NPC Head [Head]", "NPC Neck [Neck]",
+						"NPC L UpperArm [LUar]", "NPC R UpperArm [RUar]",
+						"NPC L Forearm [LLar]", "NPC R Forearm [RLar]",
+						"NPC L Hand [LHnd]", "NPC R Hand [RHnd]",
+						"NPC L Thigh [LThg]", "NPC R Thigh [RThg]",
+						"NPC L Calf [LClf]", "NPC R Calf [RClf]",
+						"NPC L Foot [Lft ]", "NPC R Foot [Rft ]" }) {
+					if (auto* node = root->GetObjectByName(RE::BSFixedString(name))) {
+						const float distance = a_hit.hitPosition.GetDistance(node->world.translate);
+						if (distance < closest) {
+							closest = distance;
+							hitData.hitPosition = node->world.translate;
+						}
+					}
+				}
+			}
+		}
 
 		const float curHP = a_target->AsActorValueOwner()
 			? a_target->AsActorValueOwner()->GetActorValue(RE::ActorValue::kHealth)
 			: 0.0f;
-		hitData.totalDamage = std::max(cfg.damagePerSecond, curHP + 25.0f);
+		hitData.totalDamage = std::max(a_hit.strong ? cfg.strongDamagePerSecond : cfg.damagePerSecond, curHP + 25.0f);
 		if (!a_isCorpseSlice) {
 			hitData.flags.set(RE::HitData::Flag::kFatal);
 			hitData.flags.set(RE::HitData::Flag::kPowerAttack);
@@ -643,12 +684,16 @@ namespace HeatVision
 		if (!a_event || !a_event->actorDying) {
 			return RE::BSEventNotifyControl::kContinue;
 		}
+		auto* target = a_event->actorDying->As<RE::Actor>();
+		if (target && target->IsPlayerRef()) {
+			StopBeam();
+			return RE::BSEventNotifyControl::kContinue;
+		}
 		if (!Settings::GetSingleton().enableDismemberment || !_dfAvailable) {
 			return RE::BSEventNotifyControl::kContinue;
 		}
 
-		auto* target = a_event->actorDying->As<RE::Actor>();
-		if (!target || target->IsPlayerRef()) {
+		if (!target || (a_event->actorKiller && !a_event->actorKiller->IsPlayerRef())) {
 			return RE::BSEventNotifyControl::kContinue;
 		}
 
@@ -672,18 +717,21 @@ namespace HeatVision
 				if (age <= Settings::GetSingleton().lethalWindowSec) {
 					cached = it->second;
 					found = true;
-					_deathHandled.insert(fid);
+					_corpseCooldowns[fid] = now;
+					if (!a_event->dead) {
+						_deathHandled.insert(fid);
+					}
 				}
 				_recentHits.erase(it);
 			}
 		}
 
 		if (found) {
-			const bool isAlreadyDead = a_event->dead;
-			SKSE::GetTaskInterface()->AddTask([fid, cached, isAlreadyDead]() {
-				if (auto* actor = RE::TESForm::LookupByID<RE::Actor>(fid)) {
-					Manager::GetSingleton().TriggerDismember(
-						actor, cached.hitPosition, cached.hitDirection, isAlreadyDead);
+			SKSE::GetTaskInterface()->AddTask([this, fid, cached, generation = _generation.load()] {
+				if (generation == _generation) {
+					if (auto* actor = RE::TESForm::LookupByID<RE::Actor>(fid)) {
+						TriggerDismember(actor, cached, false);
+					}
 				}
 			});
 		}
@@ -695,14 +743,28 @@ namespace HeatVision
 		const RE::TESSpellCastEvent* a_event,
 		RE::BSTEventSource<RE::TESSpellCastEvent>*)
 	{
-		if (_spell && a_event && a_event->spell == _spell->GetFormID() &&
-			a_event->object.get() == RE::PlayerCharacter::GetSingleton()) {
-			{
-				std::scoped_lock lock(_beamMutex);
-				_lastPlayerCast = std::chrono::steady_clock::now();
-				_beamActive = true;
+		if (_normal.toggle && a_event && a_event->object.get() == RE::PlayerCharacter::GetSingleton()) {
+			if (a_event->spell == _normal.toggle->GetFormID()) {
+				QueueToggle(Mode::normal);
+			} else if (a_event->spell == _strong.toggle->GetFormID()) {
+				QueueToggle(Mode::strong);
 			}
-			QueueBeamUpdate();
+		}
+		return RE::BSEventNotifyControl::kContinue;
+	}
+
+	RE::BSEventNotifyControl Manager::ProcessEvent(
+		const RE::TESMagicEffectApplyEvent* a_event,
+		RE::BSTEventSource<RE::TESMagicEffectApplyEvent>*)
+	{
+		// Instant casts from gesture mods can skip the ordinary casting event.
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (_normal.toggle && player && a_event && a_event->target.get() == player && a_event->caster.get() == player) {
+			if (a_event->magicEffect == _normal.toggle->effects.front()->baseEffect->GetFormID()) {
+				QueueToggle(Mode::normal);
+			} else if (a_event->magicEffect == _strong.toggle->effects.front()->baseEffect->GetFormID()) {
+				QueueToggle(Mode::strong);
+			}
 		}
 		return RE::BSEventNotifyControl::kContinue;
 	}

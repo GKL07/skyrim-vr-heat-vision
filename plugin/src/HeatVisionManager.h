@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BeamChannel.h"
 #include <optional>
 
 namespace HeatVision
@@ -7,6 +8,7 @@ namespace HeatVision
 	class Manager final :
 		public RE::BSTEventSink<RE::TESDeathEvent>,
 		public RE::BSTEventSink<RE::TESSpellCastEvent>,
+		public RE::BSTEventSink<RE::TESMagicEffectApplyEvent>,
 		public RE::BSTEventSink<RE::MenuOpenCloseEvent>
 	{
 	public:
@@ -18,9 +20,12 @@ namespace HeatVision
 		void OnGameUnloading();
 		void ApplyRuntimeSpellSettings();
 
-		// Called every frame from hooked BeamProjectile::UpdateImpl
-		void OnBeamUpdate(RE::BeamProjectile* a_projectile);
-		void QueueBeamUpdate();
+		void OnImpact(RE::BeamProjectile* a_projectile, RE::TESObjectREFR* a_target, const RE::NiPoint3& a_hit);
+		void QueueBeamUpdate(float a_delta);
+
+		RE::BSEventNotifyControl ProcessEvent(
+			const RE::TESMagicEffectApplyEvent* a_event,
+			RE::BSTEventSource<RE::TESMagicEffectApplyEvent>* a_source) override;
 
 		// RE::BSTEventSink<RE::TESDeathEvent>
 		RE::BSEventNotifyControl ProcessEvent(
@@ -41,37 +46,28 @@ namespace HeatVision
 		{
 			RE::NiPoint3                          hitPosition{};
 			RE::NiPoint3                          hitDirection{};
+			bool                                  strong{};
 			std::chrono::steady_clock::time_point timestamp{};
 		};
 
-		struct BeamFrame
+		struct Variant
 		{
-			RE::NiTransform aim;
-			std::optional<RE::NiPoint3> hit;
-			RE::MagicSystem::CastingSource source;
-			float pulseTime;
-			std::chrono::steady_clock::time_point updated;
+			RE::SpellItem* toggle{};
+			RE::SpellItem* pulse{};
+			RE::BGSProjectile* projectile{};
 		};
 
 		void EnsureDFAPI();
-		void WireVanillaAudio();
 		void GrantSpellIfNeeded();
-		void UpdateCameraBeam(RE::PlayerCharacter& a_player);
-		void UpdateBeamGeometry(
-			RE::NiAVObject& a_visuals,
-			const RE::NiTransform& a_pose,
-			const BeamFrame& a_frame,
-			bool a_eyeCast);
+		void QueueToggle(Mode a_mode);
+		void StopBeam();
+		void UpdateCameraBeam(RE::PlayerCharacter& a_player, float a_delta);
+		void UpdateBeamGeometry(RE::NiAVObject& a_visuals, const RE::NiTransform& a_pose, std::optional<RE::NiPoint3> a_hit);
 		void UpdateBeamVisuals(RE::NiAVObject* a_root, float a_pulseFactor);
-		void TrackBeamImpacts(RE::BeamProjectile* a_projectile, const RE::NiPoint3& a_origin, const RE::NiPoint3& a_end);
-		void TriggerDismember(RE::Actor* a_target, const RE::NiPoint3& a_hitPos, const RE::NiPoint3& a_hitDir, bool a_isCorpseSlice);
+		void TriggerDismember(RE::Actor* a_target, const HitRecord& a_hit, bool a_isCorpseSlice);
 		RE::TESObjectWEAP* ResolveSlicingWeapon() const;
 
 		static constexpr const char* kPluginName = "SkyrimVRHeatVision.esp";
-		static constexpr RE::FormID  kLocalProjID = 0x800;
-		static constexpr RE::FormID  kLocalMgefID = 0x801;
-		static constexpr RE::FormID  kLocalSpelID = 0x802;
-
 		// Vanilla Skyrim.esm reference FormIDs
 		static constexpr RE::FormID kVanillaLightningStormSpel = 0x0007E8E5;
 		static constexpr RE::FormID kVanillaIronSword          = 0x00012EB7;
@@ -80,17 +76,20 @@ namespace HeatVision
 		static constexpr RE::FormID kVanillaIronBattleaxe      = 0x00013980;
 		static constexpr RE::FormID kVanillaIronDagger         = 0x0001397E;
 
-		RE::BGSProjectile* _proj{ nullptr };
-		RE::EffectSetting* _mgef{ nullptr };
-		RE::SpellItem*     _spell{ nullptr };
+		Variant _normal;
+		Variant _strong;
+		RE::BGSSoundDescriptorForm* _loopSound{};
+		RE::BSSoundHandle _sound;
+		float _stormForce{ 8.0f };
 
 		bool  _dfAvailable{ false };
 		bool  _dfChecked{ false };
 		bool  _eventsRegistered{ false };
 
-		std::mutex _beamMutex;
-		std::optional<BeamFrame> _beamFrame;
-		std::chrono::steady_clock::time_point _lastPlayerCast{};
+		BeamChannel _channel;
+		std::atomic_uint _generation{};
+		std::optional<RE::NiPoint3> _impact;
+		std::chrono::steady_clock::time_point _impactTime{};
 		std::atomic_bool _beamActive{ false };
 		std::atomic_bool _beamTaskQueued{ false };
 		RE::NiPointer<RE::NiNode> _beamModel;

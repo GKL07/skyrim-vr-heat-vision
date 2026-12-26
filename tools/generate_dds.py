@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import random
 import struct
 import sys
 from pathlib import Path
@@ -60,6 +61,35 @@ def generate_base_level(width: int, height: int) -> bytearray:
     return buf
 
 
+def generate_mist(width: int, height: int) -> bytearray:
+    """Seamless layers of turbulent vapor, with transparent outer edges."""
+    rng = random.Random(637)
+    grids = [[[rng.uniform(-1, 1) for _ in range(n)] for _ in range(n)] for n in (4, 8, 16, 32, 64)]
+
+    def sample(grid, u, v):
+        n = len(grid)
+        x, y = (u % 1) * n, (v % 1) * n
+        i, j = int(x), int(y)
+        fx, fy = x - i, y - j
+        fx, fy = fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy)
+        a, b = grid[j], grid[(j + 1) % n]
+        k = (i + 1) % n
+        return (a[i] * (1 - fx) + a[k] * fx) * (1 - fy) + (b[i] * (1 - fx) + b[k] * fx) * fy
+
+    buf = bytearray()
+    for y in range(height):
+        v = y / height
+        for x in range(width):
+            u = x / (width - 1)
+            warp = u + 0.14 * sample(grids[0], u, v)
+            density = sum(sample(g, warp, v) * 0.56 ** i for i, g in enumerate(grids))
+            edge = (4 * u * (1 - u)) ** 1.8
+            wisp = math.exp(-((density - 0.16) / 0.27) ** 2)
+            alpha = edge * min(1, max(0, 0.34 + 0.44 * density + 0.38 * wisp))
+            buf.extend((190, 228, 255, round(alpha * 255)))
+    return buf
+
+
 def downsample_box(src: bytearray, w: int, h: int) -> tuple[bytearray, int, int]:
     nw = max(1, w // 2)
     nh = max(1, h // 2)
@@ -80,9 +110,9 @@ def downsample_box(src: bytearray, w: int, h: int) -> tuple[bytearray, int, int]
     return dst, nw, nh
 
 
-def build_dds(width: int = 128, height: int = 256) -> bytes:
+def build_dds(width: int = 128, height: int = 256, *, mist: bool = False) -> bytes:
     mips: list[bytearray] = []
-    cur = generate_base_level(width, height)
+    cur = generate_mist(width, height) if mist else generate_base_level(width, height)
     cw, ch = width, height
     mips.append(cur)
     while cw > 1 or ch > 1:
@@ -156,6 +186,10 @@ def main() -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(dds)
     print(f"[OK] Wrote {args.output} ({len(dds)} bytes, 128x256 A8R8G8B8 with full mipchain)")
+    mist = build_dds(128, 256, mist=True)
+    mist_path = args.output.with_name("HeatVisionMist.dds")
+    mist_path.write_bytes(mist)
+    print(f"[OK] Wrote {mist_path} ({len(mist)} bytes, tiled vapor with full mipchain)")
     return 0
 
 

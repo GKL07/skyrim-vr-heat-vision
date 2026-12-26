@@ -1,32 +1,20 @@
 #!/usr/bin/env python3
 """Generate SkyrimVRHeatVision.esp (Form Version 44, ESL-flagged Light Plugin).
 
-Creates a 100% standalone, vanilla-safe Skyrim SE/VR ESL plugin containing:
-  - PROJ 0x800 (HV_HeatVisionProjectile) : Hitscan Beam projectile pointing to
-      Magic\\HeatVisionVR\\HeatVisionProjectile.nif
-  - MGEF 0x801 (HV_HeatVisionEffect)     : Concentration, Aimed, untyped
-      DamageHealth magic effect (Resist = None, no Fire keyword so it harms
-      fire-immune enemies and lets Dismembering Framework handle deaths)
-  - SPEL 0x802 (HV_HeatVisionSpell)      : 1-handed (EitherHand), instant
-      (charge time 0.0), Concentration Aimed spell dealing 75 dmg/sec
-      (matching vanilla Lightning Storm DPS; live-tunable via HeatVisionVR.ini)
-
-All vanilla references are strictly from Skyrim.esm (master 0x00).
-No vanilla records are edited, and no Papyrus quests/scripts are embedded,
-making mid-game install, update, and uninstall completely safe.
+The two player spells are harmless, zero-cost, fire-and-forget self effects.
+The DLL launches distinct aimed spells for paid damage pulses. Keep the
+original Heat Vision spell ID so saved bindings continue to refer to it.
 """
 
 from __future__ import annotations
 
 import argparse
-import os
 import struct
 import sys
 from pathlib import Path
 
 # Skyrim.esm verified FormIDs
 FORM_EITHER_HAND = 0x00013F44  # BGSEquipSlot: EitherHand
-FORM_DESTRUCTION_MENU_OBJ = 0x000A6459  # Optional fallback (0 if omitted)
 
 # Local ESL FormIDs:
 #   Master 0x00 = Skyrim.esm
@@ -35,6 +23,13 @@ FORM_DESTRUCTION_MENU_OBJ = 0x000A6459  # Optional fallback (0 if omitted)
 FORM_PROJ_HEAT_VISION = 0x01000800
 FORM_MGEF_HEAT_VISION = 0x01000801
 FORM_SPEL_HEAT_VISION = 0x01000802
+FORM_SPEL_OVERDRIVE = 0x01000803
+FORM_TOGGLE = 0x01000804
+FORM_TOGGLE_OVERDRIVE = 0x01000805
+FORM_PULSE = 0x01000806
+FORM_PROJ_OVERDRIVE = 0x01000807
+FORM_MGEF_OVERDRIVE = 0x01000808
+FORM_PULSE_OVERDRIVE = 0x01000809
 
 PLUGIN_VERSION_HEADER = 1.70  # Compatible with Skyrim VR & SE 1.5.97+ (no BEES needed)
 FORM_VERSION = 44  # SSE / Skyrim VR Form Version 44
@@ -102,41 +97,14 @@ def build_tes4_header(num_records: int, next_object_id: int) -> bytes:
     return pack_record(b"TES4", 0x00000000, subs, flags=0x00000200, version=FORM_VERSION)
 
 
-def build_proj_record() -> bytes:
-    """Build PROJ (Beam) record (84-byte Skyrim SE DATA subrecord)."""
-    edid = pack_subrecord(b"EDID", pack_zstring("HV_HeatVisionProjectile"))
-    # OBND: 6x int16 (X1, Y1, Z1, X2, Y2, Z2)
+def build_proj_record(fid: int, name: str, force: float, radius: float) -> bytes:
+    edid = pack_subrecord(b"EDID", pack_zstring(name + "Projectile"))
     obnd = pack_subrecord(b"OBND", struct.pack("<6h", -8, -8, -8, 8, 8, 8))
     full = pack_subrecord(b"FULL", pack_zstring("Heat Vision Beam"))
     modl = pack_subrecord(b"MODL", pack_zstring(r"Magic\HeatVisionVR\HeatVisionProjectile.nif"))
-
-    # PROJ DATA (92 bytes in Skyrim SE/VR; matches RE::BGSProjectileData on disk):
-    #   uint16 flags        : 0x0001 (HitScan) | 0x0080 (Supersonic)
-    #   uint16 types        : 0x0004 (Beam = 1 << 2)
-    #   float  gravity      : 0.0
-    #   float  speed        : 10000.0 (instant beam hitscan)
-    #   float  range        : 4096.0 (matches Lightning Storm)
-    #   uint32 light        : 0
-    #   uint32 muzzleLight  : 0
-    #   float  tracerChance : 0.0
-    #   float  explProx     : 0.0
-    #   float  explTimer    : 0.0
-    #   uint32 explosion    : 0
-    #   uint32 sound        : 0 (wired from vanilla Lightning Storm/Flames at runtime by SKSE)
-    #   float  muzzleDur    : 0.0
-    #   float  fadeDur      : 0.15
-    #   float  impactForce  : 1.5
-    #   uint32 soundCountdown : 0
-    #   uint32 soundDisable   : 0
-    #   uint32 defaultWeap    : 0
-    #   float  coneSpread   : 0.0
-    #   float  collisionRad : 2.0
-    #   float  lifetime     : 0.0
-    #   float  relaunchInt  : 0.0
-    #   uint32 decalData    : 0
-    #   uint32 collisionLayer : 0
-    proj_flags = 0x0001 | 0x0080  # kHitScan | kSupersonic
-    proj_type = 0x0004  # kBeam (1 << 2)
+    # One hitscan beam per pulse. No aim correction or persistent concentration projectile.
+    proj_flags = 0x0001 | 0x0080 | 0x0400
+    proj_type = 0x0004
     data_payload = struct.pack(
         "<HHfffIIfffIIfffIIIffffII",
         proj_flags,
@@ -152,13 +120,13 @@ def build_proj_record() -> bytes:
         0,        # explosion
         0,        # sound
         0.0,      # muzzleFlashDuration
-        0.15,     # fadeOutTime
-        1.5,      # force
+        0.05,     # fadeOutTime
+        force,    # force
         0,        # countdownSound
         0,        # deactivateSound
         0,        # defaultWeaponSource
         0.0,      # coneSpread
-        2.0,      # collisionRadius
+        radius,   # collisionRadius
         0.0,      # lifetime
         0.0,      # relaunchInterval
         0,        # decalData
@@ -169,82 +137,19 @@ def build_proj_record() -> bytes:
     nam1 = pack_subrecord(b"NAM1", b"\x00")  # Muzzle flash model (empty, required subrecord)
     vnam = pack_subrecord(b"VNAM", struct.pack("<I", 1))  # Sound level: Normal
 
-    return pack_record(b"PROJ", FORM_PROJ_HEAT_VISION, edid + obnd + full + modl + data + nam1 + vnam)
+    return pack_record(b"PROJ", fid, edid + obnd + full + modl + data + nam1 + vnam)
 
 
-def build_mgef_record() -> bytes:
-    """Build MGEF record (152-byte Skyrim SE DATA subrecord).
-
-    Untyped DamageHealth concentration aimed beam effect:
-      - Resist Value = -1 (None) -> damages fire-immune enemies at full power
-      - No MagicDamageFire keyword -> avoids FEC ash override, lets DF slice
-      - School = Destruction (20), Skill Level = 0 (usable immediately)
-    """
-    edid = pack_subrecord(b"EDID", pack_zstring("HV_HeatVisionEffect"))
-    full = pack_subrecord(b"FULL", pack_zstring("Heat Vision"))
-
-    # MGEF flags (verified against RE::EffectSetting::EffectSettingData::Flag):
-    #   1 << 0  (0x00000001) kHostile
-    #   1 << 2  (0x00000004) kDetrimental
-    #   1 << 9  (0x00000200) kNoDuration
-    #   1 << 11 (0x00000800) kNoArea
-    #   1 << 12 (0x00001000) kFXPersist
-    #   1 << 17 (0x00020000) kNoRecast
-    #   1 << 21 (0x00200000) kPowerAffectsMagnitude
-    mgef_flags = (
-        0x00000001  # kHostile
-        | 0x00000004  # kDetrimental
-        | 0x00000200  # kNoDuration
-        | 0x00000800  # kNoArea
-        | 0x00001000  # kFXPersist
-        | 0x00020000  # kNoRecast
-        | 0x00200000  # kPowerAffectsMagnitude
-    )
-
-    # MGEF DATA (152 bytes in Skyrim SE/VR):
-    #   0x00 uint32 flags
-    #   0x04 float  baseCost
-    #   0x08 uint32 associatedItem
-    #   0x0C int32  magicSkill        (20 = Destruction, -1 = None)
-    #   0x10 int32  resistValue       (-1 = None! Untyped slicing heat!)
-    #   0x14 uint16 counterEffectCount
-    #   0x16 uint16 pad
-    #   0x18 uint32 light
-    #   0x1C float  taperWeight
-    #   0x20 uint32 hitShader
-    #   0x24 uint32 enchantShader
-    #   0x28 uint32 minimumSkillLevel
-    #   0x2C uint32 spellmakingArea
-    #   0x30 float  spellmakingCastingTime
-    #   0x34 float  taperCurve
-    #   0x38 float  taperDuration
-    #   0x3C float  secondAVWeight
-    #   0x40 uint32 archetype         (0 = ValueModifier)
-    #   0x44 int32  primaryAV         (24 = Health)
-    #   0x48 uint32 projectile        (FORM_PROJ_HEAT_VISION)
-    #   0x4C uint32 explosion
-    #   0x50 uint32 castingType       (2 = Concentration)
-    #   0x54 uint32 delivery          (2 = Aimed)
-    #   0x58 int32  secondAV          (-1 = None)
-    #   0x5C uint32 castingArt
-    #   0x60 uint32 hitEffectArt
-    #   0x64 uint32 impactDataSet
-    #   0x68 float  skillUsageMult
-    #   0x6C uint32 dualCastArt
-    #   0x70 float  dualCastScale
-    #   0x74 uint32 enchantArt
-    #   0x78 uint32 unk1
-    #   0x7C uint32 unk2
-    #   0x80 uint32 equipAbility
-    #   0x84 uint32 imageSpaceMod
-    #   0x88 uint32 perk
-    #   0x8C uint32 castingSoundLevel (1 = Normal)
-    #   0x90 float  scriptAIDataScore
-    #   0x94 float  scriptAIDataDelayTime
+def build_mgef_record(fid: int, name: str, title: str, projectile: int = 0) -> bytes:
+    edid = pack_subrecord(b"EDID", pack_zstring(name + "Effect"))
+    full = pack_subrecord(b"FULL", pack_zstring(title))
+    # No duration or area. The harmless script archetype has no attached script.
+    # A pulse is hostile, detrimental and freely repeatable (no NoRecast flag).
+    mgef_flags = 0x200 | 0x800 | ((0x01 | 0x04) if projectile else (0x400 | 0x8000))
     data_payload = struct.pack(
         "<IfIiiHHIfIIIIffffIiIIIIiIIIfIfIIIIIIIff",
         mgef_flags,
-        1.84,  # baseCost (~138 magicka/sec at magnitude 75, overridden live by INI)
+        0.0,   # baseCost
         0,     # associatedItem
         20,    # magicSkill = Destruction (RE::ActorValue::kDestruction = 20)
         -1,    # resistValue = None (damages fire-immune enemies!)
@@ -260,17 +165,17 @@ def build_mgef_record() -> bytes:
         0.0,   # taperCurve
         0.0,   # taperDuration
         0.0,   # secondAVWeight
-        0,     # archetype = ValueModifier
-        24,    # primaryAV = Health
-        FORM_PROJ_HEAT_VISION,  # projectile
+        0 if projectile else 1,   # ValueModifier / Script
+        24 if projectile else -1,  # Health / None
+        projectile,
         0,     # explosion
-        2,     # castingType = Concentration
-        2,     # delivery = Aimed
+        1,     # FireAndForget
+        2 if projectile else 0,  # Aimed / Self
         -1,    # secondAV = None
         0,     # castingArt
         0,     # hitEffectArt
         0,     # impactDataSet
-        1.0,   # skillUsageMult
+        0.1 if projectile else 0.0,  # skillUsageMult
         0,     # dualCastArt
         1.0,   # dualCastScale
         0,     # enchantArt
@@ -285,76 +190,51 @@ def build_mgef_record() -> bytes:
     )
     assert len(data_payload) == 152, f"MGEF DATA must be 152 bytes, got {len(data_payload)}"
     data = pack_subrecord(b"DATA", data_payload)
-    dnam = pack_subrecord(
-        b"DNAM",
-        pack_zstring(
-            "Projects twin crimson heat-vision beams dealing <mag> slicing damage per second. "
-            "Cuts through enemies and triggers Dismembering Framework."
-        ),
-    )
-
-    return pack_record(b"MGEF", FORM_MGEF_HEAT_VISION, edid + full + data + dnam)
+    dnam = pack_subrecord(b"DNAM", pack_zstring(
+        "Deals <mag> slicing damage." if projectile else
+        "Cast to toggle twin beams. Drains stamina while active."
+    ))
+    return pack_record(b"MGEF", fid, edid + full + data + dnam)
 
 
-def build_spel_record() -> bytes:
-    """Build SPEL record (36-byte Skyrim SE SPIT + EFID/EFIT).
-
-    1-handed (EitherHand), instant (chargeTime = 0.0), Concentration Aimed spell
-    dealing 75 damage/sec (matches Lightning Storm DPS).
-    """
-    edid = pack_subrecord(b"EDID", pack_zstring("HV_HeatVisionSpell"))
+def build_spel_record(fid: int, name: str, title: str, effect: int, damage: float = 0) -> bytes:
+    edid = pack_subrecord(b"EDID", pack_zstring(name + "Spell"))
     obnd = pack_subrecord(b"OBND", struct.pack("<6h", 0, 0, 0, 0, 0, 0))
-    full = pack_subrecord(b"FULL", pack_zstring("Heat Vision"))
+    full = pack_subrecord(b"FULL", pack_zstring(title))
     etyp = pack_subrecord(b"ETYP", struct.pack("<I", FORM_EITHER_HAND))
-    desc = pack_subrecord(
-        b"DESC",
-        pack_zstring("Twin beams of searing crimson heat vision that slice through foes."),
-    )
-
-    # SPIT (36 bytes):
-    #   uint32 baseCost        : 138 (overridden live by HeatVisionVR.ini)
-    #   uint32 flags           : 0x00000001 (ManualCostCalc) so INI cost works predictably
-    #   uint32 type            : 0 (Spell)
-    #   float  chargeTime      : 0.0 (instant!)
-    #   uint32 castType        : 2 (Concentration)
-    #   uint32 delivery        : 2 (Aimed)
-    #   float  castDuration    : 0.0
-    #   float  range           : 4096.0
-    #   uint32 halfCostPerk    : 0
-    spit_payload = struct.pack(
-        "<IIIfIIffI",
-        138,     # baseCost
-        0x0001,  # flags: ManualCostCalc
-        0,       # type: Spell
-        0.0,     # chargeTime: instant
-        2,       # castType: Concentration
-        2,       # delivery: Aimed
-        0.0,     # castDuration
-        4096.0,  # range
-        0,       # halfCostPerk
-    )
-    assert len(spit_payload) == 36, f"SPIT must be 36 bytes, got {len(spit_payload)}"
-    spit = pack_subrecord(b"SPIT", spit_payload)
-
-    efid = pack_subrecord(b"EFID", struct.pack("<I", FORM_MGEF_HEAT_VISION))
-    # EFIT: float magnitude (75.0 = vanilla Lightning Storm DPS), uint32 area (0), uint32 duration (0)
-    efit = pack_subrecord(b"EFIT", struct.pack("<fII", 75.0, 0, 0))
-
-    return pack_record(b"SPEL", FORM_SPEL_HEAT_VISION, edid + obnd + full + etyp + desc + spit + efid + efit)
+    description = ("Toggle wide twin beams wreathed in red mist. Drains stamina faster."
+                   if fid == FORM_SPEL_OVERDRIVE else
+                   "Toggle twin crimson eye beams. Drains stamina while active.")
+    desc = pack_subrecord(b"DESC", pack_zstring("" if damage else description))
+    # Manual zero Magicka cost, zero charge, FireAndForget, Aimed / Self.
+    spit = pack_subrecord(b"SPIT", struct.pack(
+        "<IIIfIIffI", 0, 1, 0, 0.0, 1, 2 if damage else 0, 0.0, 4096.0 if damage else 0.0, 0
+    ))
+    efid = pack_subrecord(b"EFID", struct.pack("<I", effect))
+    efit = pack_subrecord(b"EFIT", struct.pack("<fII", damage, 0, 0))
+    return pack_record(b"SPEL", fid, edid + obnd + full + etyp + desc + spit + efid + efit)
 
 
 def build_plugin() -> bytes:
-    proj = build_proj_record()
-    mgef = build_mgef_record()
-    spel = build_spel_record()
-
-    grup_proj = pack_grup(b"PROJ", proj)
-    grup_mgef = pack_grup(b"MGEF", mgef)
-    grup_spel = pack_grup(b"SPEL", spel)
-
-    # num_records in HEDR counts records + GRUPs (3 records + 3 GRUPs = 6)
-    tes4 = build_tes4_header(num_records=6, next_object_id=0x00000803)
-    return tes4 + grup_proj + grup_mgef + grup_spel
+    normal, strong = "Heat Vision", "Heat Vision - Overdrive"
+    projectiles = (
+        build_proj_record(FORM_PROJ_HEAT_VISION, "HV_HeatVision", 2.0, 2.0)
+        + build_proj_record(FORM_PROJ_OVERDRIVE, "HV_Overdrive", 4.0, 4.0)
+    )
+    effects = (
+        build_mgef_record(FORM_MGEF_HEAT_VISION, "HV_HeatVision", normal, FORM_PROJ_HEAT_VISION)
+        + build_mgef_record(FORM_TOGGLE, "HV_Toggle", normal)
+        + build_mgef_record(FORM_TOGGLE_OVERDRIVE, "HV_ToggleOverdrive", strong)
+        + build_mgef_record(FORM_MGEF_OVERDRIVE, "HV_Overdrive", strong, FORM_PROJ_OVERDRIVE)
+    )
+    spells = (
+        build_spel_record(FORM_SPEL_HEAT_VISION, "HV_HeatVision", normal, FORM_TOGGLE)
+        + build_spel_record(FORM_SPEL_OVERDRIVE, "HV_Overdrive", strong, FORM_TOGGLE_OVERDRIVE)
+        + build_spel_record(FORM_PULSE, "HV_Pulse", normal, FORM_MGEF_HEAT_VISION, 9.0)
+        + build_spel_record(FORM_PULSE_OVERDRIVE, "HV_PulseOverdrive", strong, FORM_MGEF_OVERDRIVE, 18.0)
+    )
+    header = build_tes4_header(num_records=13, next_object_id=0x80A)
+    return header + pack_grup(b"PROJ", projectiles) + pack_grup(b"MGEF", effects) + pack_grup(b"SPEL", spells)
 
 
 def verify_plugin(data: bytes) -> None:
@@ -387,23 +267,36 @@ def verify_plugin(data: bytes) -> None:
             sub_off = rec_off + 24
             sub_end = sub_off + rsize
             assert sub_end <= gend, f"Record {rtag!r} overflows GRUP"
-            subs = []
+            subs = {}
             while sub_off < sub_end:
                 stag, ssize = struct.unpack_from("<4sH", data, sub_off)
+                subs[stag] = data[sub_off + 6:sub_off + 6 + ssize]
                 sub_off += 6 + ssize
-                subs.append((stag, ssize))
             assert sub_off == sub_end, f"Subrecord length mismatch in {rtag!r}"
             found_records[(rtag, rfid)] = subs
             rec_off = sub_end
         offset = gend
 
     assert offset == total, f"Trailing bytes after last GRUP: {total - offset}"
-    assert (b"PROJ", FORM_PROJ_HEAT_VISION) in found_records
-    assert (b"MGEF", FORM_MGEF_HEAT_VISION) in found_records
-    assert (b"SPEL", FORM_SPEL_HEAT_VISION) in found_records
+    assert len(found_records) == 10
+    for spell_id, effect_id, proj_id, magnitude in [
+        (FORM_SPEL_HEAT_VISION, FORM_TOGGLE, 0, 0),
+        (FORM_SPEL_OVERDRIVE, FORM_TOGGLE_OVERDRIVE, 0, 0),
+        (FORM_PULSE, FORM_MGEF_HEAT_VISION, FORM_PROJ_HEAT_VISION, 9),
+        (FORM_PULSE_OVERDRIVE, FORM_MGEF_OVERDRIVE, FORM_PROJ_OVERDRIVE, 18),
+    ]:
+        spell = found_records[b"SPEL", spell_id]
+        assert struct.unpack("<I", spell[b"EFID"]) == (effect_id,)
+        assert struct.unpack("<fII", spell[b"EFIT"]) == (magnitude, 0, 0)
+        assert struct.unpack_from("<IIIfII", spell[b"SPIT"]) == (0, 1, 0, 0, 1, 2 if proj_id else 0)
+        effect = found_records[b"MGEF", effect_id][b"DATA"]
+        assert struct.unpack_from("<IiIIII", effect, 64) == (
+            0 if proj_id else 1, 24 if proj_id else -1, proj_id, 0, 1, 2 if proj_id else 0)
+        if proj_id:
+            assert (b"PROJ", proj_id) in found_records
     print(f"[OK] Verified SkyrimVRHeatVision.esp ({total} bytes, ESL FormVersion {FORM_VERSION}):")
     for (rtag, rfid), subs in found_records.items():
-        sub_summary = ", ".join(f"{t.decode()}({s}B)" for t, s in subs)
+        sub_summary = ", ".join(f"{t.decode()}({len(s)}B)" for t, s in subs.items())
         print(f"     {rtag.decode()} 0x{rfid:06X}: {sub_summary}")
 
 

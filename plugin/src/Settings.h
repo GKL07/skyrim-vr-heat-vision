@@ -9,8 +9,14 @@ namespace HeatVision
 	{
 		// [Spell]
 		bool  autoGrantOnSpawn{ true };
-		float damagePerSecond{ 75.0f };
-		float magickaCostPerSecond{ 138.0f };
+		float damagePerSecond{ 90.0f };
+		float staminaPerSecond{ 12.0f };
+		float impactForce{ 2.0f };
+		float strongDamagePerSecond{ 180.0f };
+		float strongStaminaPerSecond{ 24.0f };
+		float strongForceFraction{ 0.5f };
+		float strongThickness{ 2.0f };
+		float mistAlpha{ 0.22f };
 		float range{ 4096.0f };
 		bool  copyVanillaSounds{ true };
 
@@ -19,12 +25,6 @@ namespace HeatVision
 		float eyeVerticalOffsetCm{ -2.0f };
 		float eyeForwardOffsetCm{ 7.0f };
 		float eyeBeamThickness{ 1.0f };
-		float headCastDetectRadiusCm{ 42.0f };
-
-		// [HandBeam]
-		float handSpacingCm{ 2.6f };
-		float handForwardOffsetCm{ 4.0f };
-		float handBeamThickness{ 0.55f };
 
 		// [Visuals]
 		float coreRed{ 1.0f };
@@ -49,8 +49,9 @@ namespace HeatVision
 		bool        playDismemberSound{ true };
 		bool        playPlayerSlowMo{ true };
 		bool        allowCorpseSlicing{ true };
-		float       corpseSliceCooldownSec{ 0.45f };
-		float       lethalWindowSec{ 0.60f };
+		float       corpseSliceCooldownSec{ 0.25f };
+		float       lethalWindowSec{ 0.85f };
+		float       sliceAssistRadius{ 22.0f };
 		std::string weaponType{ "OneHandSword" };
 
 		static Settings& GetSingleton();

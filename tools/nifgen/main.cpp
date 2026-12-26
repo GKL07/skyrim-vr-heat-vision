@@ -87,7 +87,8 @@ namespace
 		float halfWidth,
 		float vRepeat,
 		const nifly::Color4& baseColor,
-		float baseColorScale)
+		float baseColorScale,
+		bool mist = false)
 	{
 		std::vector<nifly::Vector3> verts;
 		std::vector<nifly::Triangle> tris;
@@ -95,6 +96,15 @@ namespace
 		std::vector<nifly::Vector3> normals;
 		BuildCrossedRibbon(halfWidth, vRepeat, verts, tris, uvs, normals);
 
+		if (mist) {
+			// Narrow at the headset, opening into a veil along the beam.
+			for (auto& vertex : verts) {
+				if (vertex.y == 0.0f) {
+					vertex.x *= 0.16f;
+					vertex.z *= 0.16f;
+				}
+			}
+		}
 		auto* shape = nif.CreateShapeFromData(shapeName, &verts, &tris, &uvs, &normals);
 		if (!shape) {
 			throw std::runtime_error("Failed to create shape: " + shapeName);
@@ -106,7 +116,7 @@ namespace
 		shader->name.get() = shapeName + "_Shader";
 		shader->shaderFlags1 = nifly::SLSF1_ZBUFFER_TEST;
 		shader->shaderFlags2 = nifly::SLSF2_DOUBLE_SIDED;
-		shader->sourceTexture.get() = R"(textures\magic\heatvisionvr\heatvisionbeam.dds)";
+		shader->sourceTexture.get() = mist ? R"(textures\magic\heatvisionvr\heatvisionmist.dds)" : R"(textures\magic\heatvisionvr\heatvisionbeam.dds)";
 		shader->textureClampMode = 1;  // Clamp across the ribbon and tile along it.
 		shader->falloffStartAngle = 1.0f;
 		shader->falloffStopAngle = 1.0f;
@@ -163,6 +173,8 @@ int main(int argc, char** argv)
 			auto* pivot = nif.AddNode(side + "Beam", identity, visualRoot);
 			AddBeamLayer(nif, pivot, side + "BeamCore", 0.95f, 8.0f, coreColor, 3.8f);
 			AddBeamLayer(nif, pivot, side + "BeamGlow", 2.80f, 4.0f, glowColor, 2.4f);
+			AddBeamLayer(nif, pivot, side + "BeamMist", 12.0f, 5.0f,
+				nifly::Color4(1.0f, 0.095f, 0.055f, 0.22f), 1.4f, true);
 		}
 
 		if (outPath.has_parent_path()) {
@@ -181,8 +193,8 @@ int main(int argc, char** argv)
 		}
 
 		const auto shapes = verify.GetShapeNames();
-		if (shapes.size() != 4) {
-			std::cerr << "[ERR] Expected 4 beam shapes, found " << shapes.size() << "\n";
+		if (shapes.size() != 6) {
+			std::cerr << "[ERR] Expected 6 beam shapes, found " << shapes.size() << "\n";
 			return 1;
 		}
 		auto* visualGroup = verify.FindBlockByName<nifly::NiNode>("HeatVisionVisuals");
@@ -197,7 +209,7 @@ int main(int argc, char** argv)
 				throw std::runtime_error("Missing " + side + " beam pivot");
 			}
 
-			for (const char* layer : { "Core", "Glow" }) {
+			for (const char* layer : { "Core", "Glow", "Mist" }) {
 				const auto name = side + "Beam" + layer;
 				auto* shape = verify.FindBlockByName<nifly::BSTriShape>(name);
 				if (!shape || verify.GetParentNode(shape) != pivot || !shape->SkinInstanceRef()->IsEmpty() ||

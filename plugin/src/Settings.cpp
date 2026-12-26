@@ -27,7 +27,8 @@ namespace HeatVision
 			return ini.GetBoolValue(sec, key, def);
 		};
 		auto getFloat = [&](const char* sec, const char* key, float def) {
-			return static_cast<float>(ini.GetDoubleValue(sec, key, static_cast<double>(def)));
+			const auto value = static_cast<float>(ini.GetDoubleValue(sec, key, static_cast<double>(def)));
+			return std::isfinite(value) ? value : def;
 		};
 		auto getString = [&](const char* sec, const char* key, const char* def) {
 			return std::string(ini.GetValue(sec, key, def));
@@ -36,7 +37,13 @@ namespace HeatVision
 		// [Spell]
 		autoGrantOnSpawn = getBool("Spell", "bAutoGrantOnSpawn", autoGrantOnSpawn);
 		damagePerSecond = std::max(0.0f, getFloat("Spell", "fDamagePerSecond", damagePerSecond));
-		magickaCostPerSecond = std::max(0.0f, getFloat("Spell", "fMagickaCostPerSecond", magickaCostPerSecond));
+		staminaPerSecond = std::clamp(getFloat("Spell", "fStaminaPerSecond", staminaPerSecond), 0.1f, 1000.0f);
+		impactForce = std::clamp(getFloat("Spell", "fImpactForce", impactForce), 0.0f, 1000.0f);
+		strongDamagePerSecond = std::max(0.0f, getFloat("Strong", "fDamagePerSecond", strongDamagePerSecond));
+		strongStaminaPerSecond = std::clamp(getFloat("Strong", "fStaminaPerSecond", strongStaminaPerSecond), 0.1f, 1000.0f);
+		strongForceFraction = std::clamp(getFloat("Strong", "fLightningStormForceFraction", strongForceFraction), 0.0f, 10.0f);
+		strongThickness = std::clamp(getFloat("Strong", "fThicknessMultiplier", strongThickness), 1.0f, 6.0f);
+		mistAlpha = std::clamp(getFloat("Strong", "fMistAlpha", mistAlpha), 0.0f, 1.0f);
 		range = std::clamp(getFloat("Spell", "fRange", range), 128.0f, 32768.0f);
 		copyVanillaSounds = getBool("Spell", "bCopyVanillaSounds", copyVanillaSounds);
 
@@ -45,12 +52,6 @@ namespace HeatVision
 		eyeVerticalOffsetCm = std::clamp(getFloat("VREyeAlignment", "fEyeVerticalOffsetCm", eyeVerticalOffsetCm), -40.0f, 40.0f);
 		eyeForwardOffsetCm = std::clamp(getFloat("VREyeAlignment", "fEyeForwardOffsetCm", eyeForwardOffsetCm), -20.0f, 50.0f);
 		eyeBeamThickness = std::clamp(getFloat("VREyeAlignment", "fEyeBeamThickness", eyeBeamThickness), 0.05f, 10.0f);
-		headCastDetectRadiusCm = std::clamp(getFloat("VREyeAlignment", "fHeadCastDetectRadiusCm", headCastDetectRadiusCm), 10.0f, 150.0f);
-
-		// [HandBeam]
-		handSpacingCm = std::clamp(getFloat("HandBeam", "fHandSpacingCm", handSpacingCm), 0.0f, 20.0f);
-		handForwardOffsetCm = std::clamp(getFloat("HandBeam", "fHandForwardOffsetCm", handForwardOffsetCm), -10.0f, 40.0f);
-		handBeamThickness = std::clamp(getFloat("HandBeam", "fHandBeamThickness", handBeamThickness), 0.05f, 10.0f);
 
 		// [Visuals]
 		coreRed = std::clamp(getFloat("Visuals", "fCoreRed", coreRed), 0.0f, 1.0f);
@@ -77,6 +78,7 @@ namespace HeatVision
 		allowCorpseSlicing = getBool("Dismemberment", "bAllowCorpseSlicing", allowCorpseSlicing);
 		corpseSliceCooldownSec = std::clamp(getFloat("Dismemberment", "fCorpseSliceCooldownSec", corpseSliceCooldownSec), 0.05f, 10.0f);
 		lethalWindowSec = std::clamp(getFloat("Dismemberment", "fLethalWindowSec", lethalWindowSec), 0.05f, 5.0f);
+		sliceAssistRadius = std::clamp(getFloat("Dismemberment", "fSliceAssistRadius", sliceAssistRadius), 0.0f, 60.0f);
 		weaponType = getString("Dismemberment", "sWeaponType", weaponType.c_str());
 
 		auto lwt = std::filesystem::last_write_time(kIniPath, ec);
@@ -86,8 +88,8 @@ namespace HeatVision
 		}
 
 		logger::info(
-			"Loaded HeatVisionVR.ini (DPS={:.1f}, Cost={:.1f}, EyeIPD={:.1f}cm, EyeZ={:.1f}cm, DF={})",
-			damagePerSecond, magickaCostPerSecond, eyeSpacingCm, eyeVerticalOffsetCm, enableDismemberment);
+			"Loaded HeatVisionVR.ini (DPS={:.1f}, Strong DPS={:.1f}, EyeIPD={:.1f}cm, EyeZ={:.1f}cm, DF={})",
+			damagePerSecond, strongDamagePerSecond, eyeSpacingCm, eyeVerticalOffsetCm, enableDismemberment);
 		return true;
 	}
 

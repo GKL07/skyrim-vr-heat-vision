@@ -1,37 +1,25 @@
 # Skyrim VR Heat Vision
 
-Superman-style twin crimson eye-beams for **Skyrim VR** with native **VRIK head-cast detection**, **Dismembering Framework** slicing dismemberment, and live hot-reloadable `.ini` tuning.
+Two headset-aimed Destruction spells for Skyrim VR. Both use stamina and work with VRIK cast gestures.
 
-## Features
-- **Twin Red Heat Vision Beams**:
-  - In **Skyrim VR**, two beams follow the headset pose, one from each eye. This includes VRIK gestures and hand casts.
-  - The beams travel side by side in open air and converge at the projectile's impact point. Casting input still determines where the spell hits.
-- **Balanced Slicing Damage (75 DPS)**:
-  - Matches vanilla *Lightning Storm*'s 75 damage/sec as a 1-handed, instant-start concentration toggle spell.
-  - Untyped slicing energy (no Fire resistance check) so it still damages fire-immune enemies (Flame Atronachs, Fire Dragons, Dunmer) without triggering ash-pile overrides.
-- **Dismembering Framework Integration**:
-  - Hooks Dismembering Framework's native SKSE C++ API (Nexus 1.x) using the exact 3D point where your beam hits — slicing off heads, arms, or legs right where you aim.
-  - Gracefully disabled if Dismembering Framework is not installed.
-- **Zero-Script Mid-Game Safety**:
-  - ESL-flagged Light Plugin (`SkyrimVRHeatVision.esp`, Form Version 44) + native SKSEVR `.dll`.
-  - Automatically grants the **Heat Vision** spell on spawn (`kNewGame` / `kPostLoadGame`) with **zero Papyrus scripts** saved in your save file.
-  - Safe to install, update (remove old version in MO2, install new versioned `.zip`), or uninstall mid-game.
-- **Live `.ini` Hot-Reload**:
-  - Edit `SKSE/Plugins/HeatVisionVR.ini` while paused and close any menu in-game to apply new eye spacing (IPD), vertical offset, beam thickness, color, damage, Magicka cost, or dismemberment settings immediately — no restart needed.
+| Spell | Base damage/sec | Stamina/sec | Beam width | Projectile force |
+| --- | ---: | ---: | ---: | --- |
+| Heat Vision | 90 | 12 | 1× | 2.0 |
+| Heat Vision - Overdrive | 180 | 24 | 2× with moving red mist | 50% of Lightning Storm |
 
-## Requirements (MO2)
-All included in updated **FUS Essentials** plus Dismembering Framework:
-- **SKSEVR** & **VR Address Library for SKSEVR**
-- **Skyrim VR ESL Support**
-- **VRIK** (for head-cast gesture heat vision)
-- **Dismembering Framework** (Nexus 1.x + Official Asset Packs)
+## Installation and controls
 
-## Installation (Mod Organizer 2)
-1. Download the versioned archive (e.g., `SkyrimVR-HeatVision-v0.1.0-beta.5.zip`) from the [Releases](../../releases) page.
-2. In Mod Organizer 2, click **Install a new mod from an archive** and select the `.zip`.
-3. Enable the mod in the left pane and make sure `SkyrimVRHeatVision.esp` (ESL) is checked in the right pane.
-4. Load your save. **Heat Vision** is automatically added to your Destruction spells. Equip it or bind it to a VRIK gesture.
+1. Install SKSEVR, VR Address Library for SKSEVR and Skyrim VR ESL Support. Install VRIK to use gestures. Dismembering Framework 1.x and its asset packs are optional.
+2. Disable the old mod in MO2 and install the complete [release ZIP](../../releases). Enable the mod and check `SkyrimVRHeatVision.esp`. Use the new INI to get the updated defaults.
+3. Load your save. Find both spells under Destruction. Bind each to a single cast gesture in VRIK, or equip and cast normally. Rebind an older gesture if it still treats Heat Vision as a concentration spell.
+4. Cast once to start. Look where you want to hit. Cast the same spell to stop or the other spell to switch. The two spells cannot stack.
 
-## Updating / Uninstalling
-- **Update**: Uncheck/remove the previous version in MO2 and install the new versioned `.zip`.
-- **Uninstall**: Unequip the spell (and unbind it from VRIK if desired), then uncheck/delete the mod in MO2. Because there are no saved scripts or external system hooks, removal is completely clean.
+Every tenth of a second, one paid hitscan pulse delivers the damage for both eyes. The spell shuts off when you cannot pay for another pulse, on death, or when loading a save. Recovering stamina leaves it off. Paused gameplay does not consume stamina.
+
+## Tuning
+
+Edit `SKSE/Plugins/HeatVisionVR.ini` and close an in-game menu to reload changes. Adjust normal and Overdrive values under `[Spell]` and `[Strong]`. Set `fMistAlpha = 0` to hide the mist. Eye spacing and offsets affect the twin visuals. The attack follows the center of the headset.
+
+The plugin reads Lightning Storm's projectile force from the loaded game and uses a reference of 8 if it cannot find a positive value. Check `Documents/My Games/Skyrim VR/SKSE/HeatVisionVR.log` for the resolved forces. Actual movement depends on game physics and other mods.
+
+Dismembering Framework receives the closest humanoid joint within 22 Skyrim units of a lethal hit or corpse hit. Set `fSliceAssistRadius = 0` to pass the exact impact. DF's eligibility and chance checks apply by default. The plugin uses no Papyrus scripts.
