@@ -20,6 +20,11 @@ namespace HeatVision
 		float elapsed{};
 		float untilPulse{};
 
+		static constexpr float StaminaRate(float configuredRate, bool godMode)
+		{
+			return godMode ? 0.0f : configuredRate;
+		}
+
 		bool Toggle(Mode input, Clock::time_point now)
 		{
 			// A single cast can send both the cast and self-effect notifications.
@@ -47,7 +52,7 @@ namespace HeatVision
 			if (untilPulse > 0.00001f) {
 				return false;
 			}
-			if (!std::isfinite(stamina) || stamina < costPerSecond * interval) {
+			if (costPerSecond > 0.0f && (!std::isfinite(stamina) || stamina < costPerSecond * interval)) {
 				mode = Mode::off;
 				return false;
 			}

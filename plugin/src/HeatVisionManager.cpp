@@ -364,9 +364,12 @@ namespace HeatVision
 		const auto& cfg = Settings::GetSingleton();
 		const bool strong = _channel.mode == Mode::strong;
 		const auto& variant = strong ? _strong : _normal;
-		const float rate = strong ? cfg.strongStaminaPerSecond : cfg.staminaPerSecond;
+		// TGM can change while the beam is running. Use the same rate for
+		// affordability and spending, including the regeneration delay.
+		const float rate = BeamChannel::StaminaRate(
+			strong ? cfg.strongStaminaPerSecond : cfg.staminaPerSecond, RE::PlayerCharacter::IsGodMode());
 		constexpr auto stamina = RE::ActorValue::kStamina;
-		const bool fire = _channel.Advance(a_delta, values->GetActorValue(stamina), rate);
+		const bool fire = _channel.Advance(a_delta, rate > 0.0f ? values->GetActorValue(stamina) : 0.0f, rate);
 		if (_channel.mode == Mode::off) {
 			logger::info("Heat Vision ran out of stamina.");
 			StopBeam();
@@ -379,8 +382,10 @@ namespace HeatVision
 				StopBeam();
 				return;
 			}
-			values->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, stamina, -rate * BeamChannel::interval);
-			a_player.UpdateRegenDelay(stamina, std::max(0.5f, a_player.GetRegenDelay(stamina)));
+			if (rate > 0.0f) {
+				values->ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, stamina, -rate * BeamChannel::interval);
+				a_player.UpdateRegenDelay(stamina, std::max(0.5f, a_player.GetRegenDelay(stamina)));
+			}
 
 			FirePulse(a_player, *world, pose.translate, forward / forward.Length(), variant);
 
@@ -555,8 +560,13 @@ namespace HeatVision
 			return;
 		}
 		const bool corpse = actor->IsDead();
-		if (!corpse && actor->IsInvulnerable()) {
-			return;
+		if (!corpse) {
+			// The universal build's static Actor layout places MagicTarget at
+			// 0x90. Skyrim VR uses 0x98. Resolve the base before virtual dispatch.
+			auto* target = actor->AsMagicTarget();
+			if (!target || target->IsInvulnerable()) {
+				return;
+			}
 		}
 
 		const float damage = a_variant.pulse->effects.front()->effectItem.magnitude;

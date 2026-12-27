@@ -14,7 +14,7 @@ Two headset-aimed Destruction spells for Skyrim VR. Both use stamina and work wi
 3. Load your save. Find both spells under Destruction. Bind each to a single cast gesture in VRIK, or equip and cast normally. Rebind an older gesture if it still treats Heat Vision as a concentration spell.
 4. Cast once to start. Look where you want to hit. Cast the same spell to stop or the other spell to switch. The two spells cannot stack.
 
-Every tenth of a second, the plugin traces one ray from the headset for both eyes. The first collision determines where the beams meet. A living target takes player-attributed damage and a bounded push along the beam. This uses direct actor damage, so effects from other mods that require a projectile or magic hit event may not trigger. The spell shuts off when you cannot pay for another pulse, on death, or when loading a save. Recovering stamina leaves it off. Paused gameplay does not consume stamina.
+Every tenth of a second, the plugin traces one ray from the headset for both eyes. The first collision determines where the beams meet. A living target takes player-attributed damage and a bounded push along the beam. This uses direct actor damage, so effects from other mods that require a projectile or magic hit event may not trigger. The spell shuts off when you cannot pay for another pulse, on death, or when loading a save. Recovering stamina leaves it off. Paused gameplay does not consume stamina. With god mode (`tgm`) enabled, either spell works at zero stamina and leaves stamina regeneration alone. Disable god mode to resume normal costs on the next pulse.
 
 ## Tuning
 
